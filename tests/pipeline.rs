@@ -1,0 +1,117 @@
+use gossamer::{
+    config::Config,
+    engine::{self, Audit},
+    http::Crawl,
+};
+use std::sync::Arc;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+use url::Url;
+
+#[tokio::test]
+async fn offline_replay_preserves_partial_coverage_and_production_mapping() {
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = Url::parse(&format!("http://{}/", server.local_addr().unwrap())).unwrap();
+    let requests = tokio::spawn(async move {
+        let mut paths = vec![];
+        for _ in 0..4 {
+            let (mut stream, _) = server.accept().await.unwrap();
+            let mut bytes = [0; 4096];
+            let n = stream.read(&mut bytes).await.unwrap();
+            let request = String::from_utf8_lossy(&bytes[..n]);
+            let path = request.split_whitespace().nth(1).unwrap();
+            let (kind, body) = match path {
+                "/robots.txt" => ("text/plain", "User-agent: *\nDisallow: /private\n"),
+                "/sitemap.xml" => (
+                    "application/xml",
+                    "<urlset><url><loc>https://example.org/</loc></url><url><loc>https://example.org/two</loc></url></urlset>",
+                ),
+                "/" => (
+                    "text/html",
+                    r#"<title>Example</title><link rel="canonical" href="https://example.org/"><a href="/private">blocked</a><a href="https://example.org/two#missing">About</a><a href="/two#missing">Again</a><a href="/third">More</a>"#,
+                ),
+                "/two" => ("text/html", "<h1>About</h1>"),
+                _ => panic!("unexpected request {path}"),
+            };
+            paths.push(path.to_string());
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        }
+        paths
+    });
+    let config: Config = toml::from_str(
+        r#"
+[crawl]
+max_urls=2
+requests_per_second=1000
+production_origin="https://example.org"
+[rules]
+"title.missing"="off"
+[[overrides]]
+paths=["/two"]
+rules={"title.missing"="warn"}
+[[custom_rules]]
+id="site.missing-main"
+selector="main"
+severity="error"
+"#,
+    )
+    .unwrap();
+    let (c, auth, links, policy) = config.compile(&engine::rules()).unwrap();
+    let policy = Arc::new(policy);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("test.db");
+    let mut audit = engine::crawl(root.clone(), &c, &auth, policy.clone(), Some(&path))
+        .await
+        .unwrap();
+    assert_eq!(requests.await.unwrap().len(), 4);
+    audit.finish(&policy, &links).await.unwrap();
+    let mut offline = Audit::replay(&path, &Crawl::default(), &policy).unwrap();
+    offline.finish(&policy, &links).await.unwrap();
+    assert_eq!(audit.findings, offline.findings);
+    assert_eq!(
+        offline.site.responses[&root]
+            .page
+            .as_ref()
+            .unwrap()
+            .canonical
+            .as_ref(),
+        Some(&root)
+    );
+    for rule in [
+        "robots.blocked",
+        "crawl.limit",
+        "links.missing-fragment",
+        "title.missing",
+    ] {
+        assert_eq!(
+            audit.findings.iter().filter(|f| f.rule == rule).count(),
+            1,
+            "{rule}"
+        );
+    }
+    assert_eq!(
+        audit
+            .findings
+            .iter()
+            .filter(|f| f.rule == "site.missing-main")
+            .count(),
+        2
+    );
+    assert!(
+        !audit
+            .findings
+            .iter()
+            .any(|f| f.rule == "sitemap.non-canonical")
+    );
+}
+
+#[test]
+fn rule_registry_and_example_are_consistent() {
+    let rules = engine::rules();
+    let config: Config = toml::from_str(include_str!("../gossamer.example.toml")).unwrap();
+    config.compile(&rules).unwrap();
+    let bad: Config = toml::from_str("[rules]\n\"title.mising\"='warn'").unwrap();
+    assert!(bad.compile(&rules).is_err());
+}

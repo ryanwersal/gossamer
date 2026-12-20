@@ -1,0 +1,187 @@
+use anyhow::{Context, Result, ensure};
+use clap::{Parser, Subcommand};
+use gossamer::{
+    Finding,
+    config::Config,
+    engine::{self, Audit},
+    links, local, report,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+    time::Instant,
+};
+use url::Url;
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Cli {
+    #[arg(long, short, global = true)]
+    config: Option<PathBuf>,
+    #[arg(long,global=true,default_value="text",value_parser=["text","json","csv","sarif"])]
+    format: String,
+    #[arg(long, short, global = true)]
+    output: Option<PathBuf>,
+    #[arg(long,global=true,value_parser=["error","warn","info","never"],default_value="error")]
+    fail_on: String,
+    #[arg(long, global = true)]
+    baseline: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Discover and audit a site. Save an optional private snapshot for offline rechecks.
+    Crawl {
+        url: Option<Url>,
+        #[arg(long)]
+        snapshot: Option<PathBuf>,
+        #[arg(long)]
+        external: bool,
+    },
+    /// Rerun checks against a saved snapshot without network access.
+    Lint { snapshot: PathBuf },
+    /// Check files, directories, globs and remote links.
+    Check {
+        #[arg(required = true)]
+        paths: Vec<String>,
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Compare two JSON reports and show new findings.
+    Diff { before: PathBuf, after: PathBuf },
+    /// Write a starter configuration.
+    Init,
+    /// List built-in checks and default severities.
+    Rules,
+    /// Describe a built-in check.
+    Explain { id: String },
+}
+
+fn read(path: &Path) -> Result<Vec<Finding>> {
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(true) => ExitCode::FAILURE,
+        Ok(false) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("gossamer: {e:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+async fn run() -> Result<bool> {
+    let start = Instant::now();
+    let cli = Cli::parse();
+    let path = cli.config.as_deref().unwrap_or(Path::new("gossamer.toml"));
+    let rules = engine::rules();
+    match &cli.command {
+        Command::Init => {
+            use std::io::Write;
+            fs::File::create_new(path)?.write_all(include_bytes!("../gossamer.example.toml"))?;
+            return Ok(false);
+        }
+        Command::Rules | Command::Explain { .. } => {
+            let mut count = 0;
+            for r in &rules {
+                if let Command::Explain { id } = &cli.command
+                    && id != r.id
+                {
+                    continue;
+                }
+                println!("{:36} {:6} {}", r.id, r.severity, r.description);
+                count += 1;
+            }
+            ensure!(count > 0, "unknown rule");
+            return Ok(false);
+        }
+        _ => {}
+    }
+    let config = if cli.config.is_some() || path.exists() {
+        Config::read(path)?
+    } else {
+        Config::default()
+    };
+    let (crawl, auth, mut probes, policy) = config.compile(&rules)?;
+    let policy = Arc::new(policy);
+    let mut findings = match cli.command {
+        Command::Diff { before, after } => report::diff(&read(&before)?, &read(&after)?),
+        Command::Check {
+            paths,
+            root,
+            offline,
+        } => {
+            probes.external = !offline;
+            let (mut f, sources) = local::scan(&paths, root.as_deref())?;
+            f.extend(links::check(sources, &Default::default(), &probes).await?);
+            policy.apply(&mut f);
+            f
+        }
+        command => {
+            let mut audit = match command {
+                Command::Lint { snapshot } => {
+                    probes.external = false;
+                    Audit::replay(&snapshot, &crawl, &policy)?
+                }
+                Command::Crawl {
+                    url,
+                    snapshot,
+                    external,
+                } => {
+                    let target = url
+                        .or_else(|| crawl.url.clone())
+                        .context("pass a URL or configure crawl.url")?;
+                    if auth.basic.is_some() {
+                        ensure!(
+                            crawl
+                                .url
+                                .as_ref()
+                                .is_some_and(|u| u.origin() == target.origin()),
+                            "auth.basic requires a matching crawl.url origin"
+                        );
+                    }
+                    probes.external |= external;
+                    engine::crawl(target, &crawl, &auth, policy.clone(), snapshot.as_deref())
+                        .await?
+                }
+                _ => unreachable!(),
+            };
+            audit.finish(&policy, &probes).await?;
+            eprintln!(
+                "{} URLs, {} rendered, {:.2}s",
+                audit.site.responses.len(),
+                audit.rendered,
+                start.elapsed().as_secs_f64()
+            );
+            audit.findings
+        }
+    };
+    if let Some(path) = cli.baseline {
+        findings = report::diff(&read(&path)?, &findings)
+    }
+    let output = report::format(&findings, &rules, &cli.format)?;
+    if let Some(path) = cli.output {
+        fs::write(path, output)?
+    } else {
+        println!("{output}")
+    }
+    eprintln!("{} findings", findings.len());
+    let rank = |s: &str| match s {
+        "error" => 3,
+        "warn" => 2,
+        "info" => 1,
+        _ => 4,
+    };
+    Ok(findings
+        .iter()
+        .any(|f| rank(&f.severity) >= rank(&cli.fail_on)))
+}
