@@ -2,6 +2,7 @@ use crate::{Finding, Rule};
 use anyhow::{Context, Result, bail, ensure};
 use globset::GlobBuilder;
 use pulldown_cmark::{Options, Parser, html};
+use rayon::prelude::*;
 use regex::Regex;
 use scraper::{ElementRef, Html};
 use std::{
@@ -43,10 +44,14 @@ pub fn scan(paths: &[String], root: Option<&Path>) -> Result<ScanResult> {
 
     let mut anchors = HashMap::new();
     let mut links = Vec::new();
-    for source in sources {
+    let sources: Vec<_> = sources.into_iter().collect();
+    let docs: Vec<_> = sources.par_iter().map(|source| read(source)).collect();
+    for (source, doc) in sources.into_iter().zip(docs) {
         let path = std::path::absolute(&source)?;
-        let doc = read(&path)?;
-        anchors.insert(path.clone(), doc.ids);
+        let doc = doc?;
+        if matches!(format_of(&path), Some(Format::Html | Format::Markdown)) {
+            anchors.insert(path.clone(), doc.ids);
+        }
         let base = Url::from_file_path(&path)
             .map_err(|_| anyhow::anyhow!("Invalid path: {}", path.display()))?;
         links.push((source.display().to_string(), base, doc.links));
@@ -93,6 +98,12 @@ fn check_local(
             .collect();
         path = root.join(relative);
     }
+    let fragment = url.fragment().filter(|s| !s.is_empty());
+    // Path equality ignores trailing separators, but a file and a directory URL differ.
+    let directory = url.path().ends_with('/');
+    if !directory && let Some(ids) = anchors.get(&path) {
+        return Ok(fragment.and_then(|id| missing_fragment(id, ids)));
+    }
     let metadata = match fs::metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
@@ -100,7 +111,10 @@ fn check_local(
         }
         Err(error) => return Err(error).with_context(|| format!("Checking {}", path.display())),
     };
-    let Some(fragment) = url.fragment().filter(|s| !s.is_empty()) else {
+    if directory && !metadata.is_dir() {
+        return Ok(Some(MISSING_FILE));
+    }
+    let Some(fragment) = fragment else {
         return Ok(None);
     };
     if metadata.is_dir() {
@@ -113,11 +127,15 @@ fn check_local(
     {
         return Ok(None);
     }
-    let fragment = percent_encoding::percent_decode_str(fragment).decode_utf8_lossy();
     if !anchors.contains_key(&path) {
         anchors.insert(path.clone(), read(&path)?.ids);
     }
-    Ok((!anchors[&path].contains(fragment.as_ref())).then_some(MISSING_FRAGMENT))
+    Ok(missing_fragment(fragment, &anchors[&path]))
+}
+
+fn missing_fragment(fragment: &str, ids: &HashSet<String>) -> Option<&'static str> {
+    let fragment = percent_encoding::percent_decode_str(fragment).decode_utf8_lossy();
+    (!ids.contains(fragment.as_ref())).then_some(MISSING_FRAGMENT)
 }
 
 enum Format {
@@ -251,6 +269,7 @@ fn read(path: &Path) -> Result<Document> {
                 }
             }
         } else if let Some(text) = node.value().as_text()
+            && text.contains("://")
             && !node.ancestors().filter_map(ElementRef::wrap).any(|parent| {
                 matches!(
                     parent.value().name(),
@@ -304,6 +323,30 @@ mod tests {
                 Finding::new(&source, MISSING_FRAGMENT, "#gone"),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn scanning_the_target_does_not_change_fragment_or_directory_checks() -> Result<()> {
+        let dir = tempdir()?;
+        let source = dir.path().join("a.md").display().to_string();
+        let target = dir.path().join("b.html").display().to_string();
+        fs::write(
+            &source,
+            "[ok](b.html#here) [bad](b.html#there) [dir](b.html/) [both](b.html/#here) [root](/b.html/)",
+        )?;
+        fs::write(&target, "<h1 id=here>Here</h1>")?;
+        let (issues, _) = scan(std::slice::from_ref(&source), Some(dir.path()))?;
+        assert_eq!(
+            issues,
+            [
+                Finding::new(&source, MISSING_FRAGMENT, "b.html#there"),
+                Finding::new(&source, MISSING_FILE, "b.html/"),
+                Finding::new(&source, MISSING_FILE, "b.html/#here"),
+                Finding::new(&source, MISSING_FILE, "/b.html/"),
+            ]
+        );
+        assert_eq!(scan(&[source, target], Some(dir.path()))?.0, issues);
         Ok(())
     }
 

@@ -4,7 +4,10 @@ Call `local::scan(&paths, root)` with UTF-8 files, directories or glob patterns.
 For example, `["README.md", "docs/**/*.md", "public"]` checks a single file,
 Markdown at any depth under `docs`, and all supported documents under `public`.
 Quote globs in a shell. A single `*` stays within a path component.
-Overlapping inputs with the same path are scanned once in path order.
+Each source path is parsed once. Rayon parses files in parallel and results
+are collected in path order. Set `RAYON_NUM_THREADS` to limit parser workers
+on memory-constrained machines. Parsed HTML and Markdown IDs are reused when
+checking links between source files.
 Missing inputs, unmatched globs and read failures return errors.
 
 Directory and glob discovery includes Markdown (`.md`, `.markdown`, `.mdown`,
