@@ -12,6 +12,8 @@ On Apple Silicon or Intel macOS, use Homebrew.
 brew install --cask ryanwersal/tools/gossamer
 ```
 
+If Homebrew requests trust, review the [cask](https://github.com/ryanwersal/homebrew-tools/blob/main/Casks/gossamer.rb) and run `brew trust --cask ryanwersal/tools/gossamer` before retrying.
+
 For Linux and macOS on ARM64 or x86-64, add this pin to your project's `mise.toml`. The [mise GitHub backend](https://mise.jdx.dev/dev-tools/backends/github.html) selects the release for each host.
 
 ```toml
@@ -22,7 +24,14 @@ For Linux and macOS on ARM64 or x86-64, add this pin to your project's `mise.tom
 run = "gossamer check --offline README.md docs"
 ```
 
-Run `mise install` and `mise run links`. For reproducible CI, commit the generated `mise.lock` with the checksums for your runner platforms and use `mise install --locked`. To try a single command, run `mise exec github:ryanwersal/gossamer@0.1.0 -- gossamer --version`.
+Run `mise install` and `mise run links`. For CI, generate a lockfile for your runner platforms and commit `mise.lock`. This example pins all four release archives.
+
+```sh
+mise lock --platform linux-arm64,linux-x64,macos-arm64,macos-x64 github:ryanwersal/gossamer
+mise install --locked
+```
+
+To try a single command, run `mise exec github:ryanwersal/gossamer@0.1.0 -- gossamer --version`.
 
 [Releases](https://github.com/ryanwersal/gossamer/releases) include checksums. Linux binaries use system OpenSSL and are built and tested on Ubuntu 24.04.
 
