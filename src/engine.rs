@@ -119,7 +119,7 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
             },
             e,
         ))
-    } else if status >= 400 && !(status == 404 && url.path() == "/llms.txt") {
+    } else if status >= 400 && !(policy.aeo && status == 404 && url.path() == "/llms.txt") {
         issues.push(Finding::new(url, "http.error", status))
     } else if (300..400).contains(&status) {
         issues.push(Finding::new(
@@ -349,8 +349,7 @@ impl Audit {
         let sources = std::mem::take(&mut self.sources);
         self.findings
             .extend(links::check_crawl(sources, &self.site, links, &self.root).await?);
-        policy.apply(&mut self.findings);
-        Ok(())
+        policy.apply(&mut self.findings)
     }
 }
 

@@ -174,7 +174,7 @@ async fn run() -> Result<bool> {
                 sources.push((s, url));
             }
             f.extend(links::check(sources, &Default::default(), &probes).await?);
-            policy.apply(&mut f);
+            policy.apply(&mut f)?;
             f
         }
         command => {

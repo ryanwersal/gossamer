@@ -111,7 +111,13 @@ severity="error"
 fn rule_registry_and_example_are_consistent() {
     let rules = engine::rules();
     let config: Config = toml::from_str(include_str!("../gossamer.example.toml")).unwrap();
-    config.compile(&rules).unwrap();
+    let (_, _, _, policy) = config.compile(&rules).unwrap();
+    let mut unknown = vec![gossamer::Finding::new(
+        "https://example.org/",
+        "unknown.rule",
+        "",
+    )];
+    assert!(policy.apply(&mut unknown).is_err());
     let bad: Config = toml::from_str("[rules]\n\"title.mising\"='warn'").unwrap();
     assert!(bad.compile(&rules).is_err());
 }

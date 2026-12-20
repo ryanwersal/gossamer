@@ -217,9 +217,12 @@ impl Policy {
             }
         }
     }
-    pub fn apply(&self, findings: &mut Vec<Finding>) {
-        findings.retain_mut(|f| {
-            let mut level = self.levels.get(&f.rule).expect("unregistered rule");
+    pub fn apply(&self, findings: &mut Vec<Finding>) -> Result<()> {
+        for f in findings.iter_mut() {
+            let mut level = self
+                .levels
+                .get(&f.rule)
+                .with_context(|| format!("unregistered rule {}", f.rule))?;
             if !self.overrides.is_empty() {
                 let url = Url::parse(&f.url).ok();
                 let path = url.as_ref().map(Url::path).unwrap_or(&f.url);
@@ -232,9 +235,10 @@ impl Policy {
                 }
             }
             f.severity = level.clone();
-            level != "off"
-        });
+        }
+        findings.retain(|f| f.severity != "off");
         findings.sort_unstable();
         findings.dedup();
+        Ok(())
     }
 }
