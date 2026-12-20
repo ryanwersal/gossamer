@@ -1,4 +1,4 @@
-use crate::{Finding, Rule, Site};
+use crate::{Finding, Rule, Site, http::retry_after};
 use anyhow::{Result, ensure};
 use futures::{StreamExt, stream};
 use percent_encoding::percent_decode_str;
@@ -12,7 +12,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     net::IpAddr,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tokio::sync::{OnceCell, Semaphore};
 use url::{Host, Url};
@@ -601,55 +601,6 @@ fn parse_ids(body: &[u8]) -> Option<HashSet<String>> {
     Some(ids)
 }
 
-fn retry_after(value: &str) -> Option<Duration> {
-    let value = value.trim();
-    if let Ok(seconds) = value.parse::<u64>() {
-        return Some(Duration::from_secs(seconds));
-    }
-    let timestamp = http_timestamp(value)?;
-    Some(
-        timestamp
-            .duration_since(SystemTime::now())
-            .unwrap_or_default(),
-    )
-}
-
-// IMF-fixdate is UTC. Count complete Gregorian years and months since the epoch.
-fn http_timestamp(value: &str) -> Option<SystemTime> {
-    let mut fields = value.split_ascii_whitespace();
-    fields.next()?.strip_suffix(',')?;
-    let day = fields.next()?.parse::<u64>().ok()?;
-    let month = fields.next()?;
-    let year = fields.next()?.parse::<u64>().ok()?;
-    if !(1970..=9999).contains(&year) {
-        return None;
-    }
-    let leaps = |y: u64| y / 4 - y / 100 + y / 400;
-    let mut days = (year - 1970) * 365 + leaps(year - 1) - leaps(1969);
-    let feb = 28 + leaps(year) - leaps(year - 1);
-    let months = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let lengths = [31, feb, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    let index = months.iter().position(|m| *m == month)?;
-    if !(1..=lengths[index]).contains(&day) {
-        return None;
-    }
-    days += lengths[..index].iter().sum::<u64>() + day - 1;
-    let mut time = fields.next()?.split(':').map(str::parse::<u64>);
-    let (h, m, s) = (time.next()?.ok()?, time.next()?.ok()?, time.next()?.ok()?);
-    if h >= 24
-        || m >= 60
-        || s >= 60
-        || time.next().is_some()
-        || fields.next()? != "GMT"
-        || fields.next().is_some()
-    {
-        return None;
-    }
-    UNIX_EPOCH.checked_add(Duration::from_secs(days * 86400 + h * 3600 + m * 60 + s))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1006,8 +957,8 @@ mod tests {
     fn parses_retry_delays_and_rejects_unknown_settings() {
         assert_eq!(retry_after("120"), Some(Duration::from_secs(120)));
         assert_eq!(
-            http_timestamp("Sun, 06 Nov 1994 08:49:37 GMT"),
-            Some(UNIX_EPOCH + Duration::from_secs(784111777))
+            retry_after("Sun, 06 Nov 1994 08:49:37 GMT"),
+            Some(Duration::ZERO)
         );
         assert!(toml::from_str::<Config>("unknown = 1").is_err());
         assert!(toml::from_str::<Config>("[hosts.test]\nunknown = 1").is_err());

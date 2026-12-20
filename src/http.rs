@@ -2,7 +2,7 @@ use crate::Response;
 use anyhow::{Result, bail, ensure};
 use reqwest::{Client, redirect::Policy};
 use serde::Deserialize;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::{
     sync::Mutex,
     time::{Instant, sleep, sleep_until},
@@ -106,6 +106,19 @@ pub fn safe(url: &Url) -> bool {
         && url.password().is_none()
 }
 
+pub(crate) fn retry_after(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let deadline = httpdate::parse_http_date(value).ok()?;
+    Some(
+        deadline
+            .duration_since(SystemTime::now())
+            .unwrap_or_default(),
+    )
+}
+
 impl Http {
     pub fn new(root: &Url, c: &Crawl, auth: &Auth, read_markdown: bool) -> Result<Self> {
         ensure!(safe(root), "expected an HTTP(S) URL without credentials");
@@ -162,8 +175,8 @@ impl Http {
                         && attempt < self.retries =>
                 {
                     let wait = match r.headers().get("retry-after") {
-                        Some(h) => match h.to_str()?.parse::<u64>() {
-                            Ok(n) if n <= 60 => Duration::from_secs(n),
+                        Some(h) => match retry_after(h.to_str()?) {
+                            Some(wait) if wait <= Duration::from_secs(60) => wait,
                             _ => return Ok(r),
                         },
                         None => delay,
