@@ -150,9 +150,28 @@ pub async fn check(
     site: &Site,
     config: &Config,
 ) -> Result<Vec<Finding>> {
+    check_targets(sources, site, config, None).await
+}
+
+/// Use only recorded responses for the crawl origin, including after redirects.
+pub async fn check_crawl(
+    sources: Vec<(String, Url)>,
+    site: &Site,
+    config: &Config,
+    root: &Url,
+) -> Result<Vec<Finding>> {
+    check_targets(sources, site, config, Some(root.origin())).await
+}
+
+async fn check_targets(
+    sources: Vec<(String, Url)>,
+    site: &Site,
+    config: &Config,
+    crawl_origin: Option<url::Origin>,
+) -> Result<Vec<Finding>> {
     let remote = config
         .external
-        .then(|| Remote::new(config, &sources))
+        .then(|| Remote::new(config, &sources, crawl_origin))
         .transpose()?;
     let mut targets = HashMap::<Url, HashSet<String>>::new();
     for (source, target) in sources {
@@ -222,6 +241,13 @@ async fn validate(
                 return None;
             }
             let remote = remote?;
+            if remote
+                .crawl_origin
+                .as_ref()
+                .is_some_and(|origin| *origin == key.origin())
+            {
+                return None;
+            }
             let settings = config.hosts.get(host(&key)).unwrap_or(&remote.defaults);
             if settings.skip {
                 return None;
@@ -338,6 +364,7 @@ impl Resolve for PublicDns {
 
 struct Remote<'a> {
     config: &'a Config,
+    crawl_origin: Option<url::Origin>,
     defaults: HostConfig,
     fragment_targets: HashSet<Url>,
     client: Client,
@@ -347,7 +374,11 @@ struct Remote<'a> {
 }
 
 impl<'a> Remote<'a> {
-    fn new(config: &'a Config, sources: &[(String, Url)]) -> Result<Self> {
+    fn new(
+        config: &'a Config,
+        sources: &[(String, Url)],
+        crawl_origin: Option<url::Origin>,
+    ) -> Result<Self> {
         let valid = |n| (1..=Semaphore::MAX_PERMITS).contains(&n);
         ensure!(
             valid(config.concurrency)
@@ -384,6 +415,7 @@ impl<'a> Remote<'a> {
             }
         }
         Ok(Self {
+            crawl_origin,
             fragment_targets,
             config,
             defaults: HostConfig::default(),
@@ -713,6 +745,16 @@ mod tests {
         assert!(public("2606:4700:4700::1111".parse().unwrap()));
     }
 
+    async fn receive(listener: &TcpListener) -> (tokio::net::TcpStream, String) {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = String::new();
+        let mut reader = BufReader::new(&mut socket);
+        while !request.ends_with("\r\n\r\n") {
+            assert_ne!(reader.read_line(&mut request).await.unwrap(), 0);
+        }
+        (socket, request)
+    }
+
     async fn serve(paths: &[&str], replies: &[(&str, &str)], config: &str) -> Vec<Finding> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = url(&format!("http://{}/", listener.local_addr().unwrap()));
@@ -733,12 +775,7 @@ mod tests {
             .collect();
         let server = async {
             for (expected, reply) in replies {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = String::new();
-                let mut reader = BufReader::new(&mut socket);
-                while !request.ends_with("\r\n\r\n") {
-                    assert_ne!(reader.read_line(&mut request).await.unwrap(), 0);
-                }
+                let (mut socket, request) = receive(&listener).await;
                 assert!(request.starts_with(expected), "{request}");
                 assert!(request.to_lowercase().contains("user-agent: link-test"));
                 assert!(!request.to_lowercase().contains("authorization:"));
@@ -755,6 +792,72 @@ mod tests {
         .await
         .unwrap();
         result.unwrap()
+    }
+
+    #[tokio::test]
+    async fn crawl_uses_recorded_responses_and_skips_uncrawled_internal_hops() {
+        let root = url("https://localhost/start");
+        let omitted = root.join("/omitted").unwrap();
+        let gone = root.join("/gone").unwrap();
+        let mut site = Site::default();
+        site.responses.insert(
+            root.clone(),
+            Response {
+                status: 302,
+                location: Some(omitted.clone()),
+                ..Default::default()
+            },
+        );
+        site.responses.insert(
+            gone.clone(),
+            Response {
+                status: 404,
+                ..Default::default()
+            },
+        );
+        let config = Config {
+            external: true,
+            ..Default::default()
+        };
+        let pairs = vec![
+            ("direct".into(), omitted.clone()),
+            ("redirect".into(), root.clone()),
+            ("recorded".into(), gone),
+        ];
+        let findings = check_crawl(pairs, &site, &config, &root).await.unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].url, "recorded");
+        assert_eq!(findings[0].rule, BROKEN);
+
+        let standalone = check(vec![("direct".into(), omitted)], &site, &config)
+            .await
+            .unwrap();
+        assert_eq!(standalone[0].rule, BLOCKED);
+    }
+
+    #[tokio::test]
+    async fn crawl_probes_another_port_but_never_follows_it_back_to_an_omitted_path() {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let external = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = url(&format!("http://{}/", origin.local_addr().unwrap()));
+        let target = url(&format!("http://{}/", external.local_addr().unwrap()));
+        let config = Config {
+            external: true,
+            allow_private: true,
+            ..Default::default()
+        };
+        let site = Site::default();
+        let server = async {
+            let (mut socket, _) = receive(&external).await;
+            let reply = format!("HTTP/1.1 302 Found\r\nLocation: {root}omitted#section\r\n\r\n");
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        };
+        let check = check_crawl(vec![("source".into(), target)], &site, &config, &root);
+        tokio::select! {
+            _ = origin.accept() => panic!("unexpected request to crawl origin"),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("probe timed out"),
+            (result, ()) = async { tokio::join!(check, server) } => assert!(result.unwrap().is_empty()),
+        }
     }
 
     #[tokio::test]
@@ -780,7 +883,7 @@ mod tests {
             "Connection: close\r\n\r\n<p id=yes>"
         );
         let result = serve(
-            &["/a#yes", "/a#no", "/a"],
+            &["/a#yes", "/a#no"],
             &[
                 ("GET /a ", "301 Moved\r\nLocation: /b\r\n\r\n"),
                 ("GET /b ", html),
@@ -791,6 +894,14 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].rule, MISSING);
         assert_eq!(result[0].url, "1");
+
+        let direct = serve(
+            &["/b", "/b#yes"],
+            &[("GET /b ", html)],
+            "external_fragments = true",
+        )
+        .await;
+        assert!(direct.is_empty());
     }
 
     #[tokio::test]
