@@ -34,25 +34,21 @@ pub const RULES: &[Rule] = &[
         "warn",
         "A sitemap page declares a different canonical URL.",
     ),
-    Rule::new(
-        "duplicate.title",
-        "warn",
-        "Multiple indexable pages share a title.",
-    ),
+    Rule::new("duplicate.title", "warn", "Multiple pages share a title."),
     Rule::new(
         "duplicate.description",
         "warn",
-        "Multiple indexable pages share a meta description.",
+        "Multiple pages share a meta description.",
     ),
     Rule::new(
         "duplicate.h1",
         "warn",
-        "Multiple indexable pages share a primary heading.",
+        "Multiple pages share a primary heading.",
     ),
     Rule::new(
         "duplicate.content",
         "warn",
-        "Multiple indexable pages share a content hash.",
+        "Multiple pages share a content hash.",
     ),
     Rule::new("canonical.redirect", "warn", "The canonical URL redirects."),
     Rule::new(
@@ -141,6 +137,14 @@ fn alternate(url: &Url, page: &Page) -> Option<Url> {
         .filter(|target| target != url)
 }
 
+fn enabled(options: &Options, rule: &str, setting: &str) -> bool {
+    options
+        .get(rule)
+        .and_then(|table| table.get(setting))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(false)
+}
+
 pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
     let origin = root.origin();
     let responses: Responses = site
@@ -162,11 +166,18 @@ pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(3);
 
+    let include_orphans = enabled(options, "graph.orphan", "include_nonindexable");
+    let ignore_noindex_targets = enabled(options, "canonical.noindex", "ignore_when_all_noindex")
+        && responses
+            .values()
+            .filter_map(|response| html(response))
+            .all(|page| page.noindex);
+
     let mut findings = Vec::new();
     let mut redirects_to = Edges::new();
     let mut canonicals = Edges::new();
     let mut navigation = BTreeMap::new();
-    let mut indexable = BTreeMap::new();
+    let mut indexable = BTreeSet::new();
     for (url, response) in &responses {
         let listed = sitemap.contains(url);
         if redirects(response) {
@@ -204,7 +215,7 @@ pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
             if let Some(dest) = responses.get(&target) {
                 if redirects(dest) {
                     findings.push(Finding::new(url, "canonical.redirect", &target));
-                } else if html(dest).is_some_and(|p| p.noindex) {
+                } else if !ignore_noindex_targets && html(dest).is_some_and(|p| p.noindex) {
                     findings.push(Finding::new(url, "canonical.noindex", &target));
                 }
             }
@@ -212,7 +223,7 @@ pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
                 canonicals.insert(url.clone(), target);
             }
         } else if !page.noindex {
-            indexable.insert(url.clone(), page);
+            indexable.insert(url);
             if !listed && !sitemap.is_empty() {
                 findings.push(Finding::new(
                     url,
@@ -248,19 +259,18 @@ pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
     }
     let start = destinations.get(&root).unwrap_or(&root);
     let depths = click_depths(start, &navigation, &destinations);
-    for url in indexable.keys() {
+    for url in navigation.keys() {
+        let eligible = indexable.contains(url);
         match depths.get(url) {
-            Some(depth) if *depth > max_depth => findings.push(Finding::new(
+            Some(depth) if eligible && *depth > max_depth => findings.push(Finding::new(
                 url,
                 "graph.depth",
                 format!("{depth} clicks (maximum {max_depth})"),
             )),
-            None if !linked.contains(url) => findings.push(Finding::new(
-                url,
-                "graph.orphan",
-                "No incoming navigation links",
-            )),
-            None if navigation.contains_key(start) => findings.push(Finding::new(
+            None if (eligible || include_orphans) && !linked.contains(url) => findings.push(
+                Finding::new(url, "graph.orphan", "No incoming navigation links"),
+            ),
+            None if eligible && navigation.contains_key(start) => findings.push(Finding::new(
                 url,
                 "graph.unreachable",
                 format!("No navigation path from {root}"),
@@ -268,7 +278,7 @@ pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
             _ => {}
         }
     }
-    duplicates(&indexable, &mut findings);
+    duplicates(&responses, &indexable, options, &mut findings);
     findings.sort_unstable();
     findings
 }
@@ -394,14 +404,25 @@ fn languages(url: &Url, page: &Page, responses: &Responses<'_>, findings: &mut V
     }
 }
 
-fn duplicates(pages: &BTreeMap<Url, &Page>, findings: &mut Vec<Finding>) {
+fn duplicates(
+    responses: &Responses,
+    indexable: &BTreeSet<&Url>,
+    options: &Options,
+    findings: &mut Vec<Finding>,
+) {
     let mut groups = BTreeMap::new();
-    for (url, page) in pages {
+    for (url, response) in responses {
+        let Some(page) = html(response) else { continue };
+        let eligible = indexable.contains(url);
+        let include = |rule| eligible || enabled(options, rule, "include_nonindexable");
         for (rule, value) in [
             ("duplicate.title", &page.title),
             ("duplicate.description", &page.description),
             ("duplicate.h1", &page.h1),
         ] {
+            if !include(rule) {
+                continue;
+            }
             let normalized = value
                 .split_whitespace()
                 .collect::<Vec<_>>()
@@ -414,7 +435,7 @@ fn duplicates(pages: &BTreeMap<Url, &Page>, findings: &mut Vec<Finding>) {
                     .push(url);
             }
         }
-        if page.content_hash != 0 {
+        if page.content_hash != 0 && include("duplicate.content") {
             groups
                 .entry(("duplicate.content", page.content_hash.to_string()))
                 .or_default()
@@ -683,6 +704,119 @@ mod tests {
             f.iter()
                 .all(|item| item.severity.is_empty()
                     && RULES.iter().any(|rule| rule.id == item.rule))
+        );
+    }
+
+    #[test]
+    fn staging_options_are_independent_for_each_rule() {
+        let mut site = Site::default();
+        let original = Page {
+            title: "Same".into(),
+            description: "Description".into(),
+            h1: "Heading".into(),
+            content_hash: 42,
+            ..page(&["/linked"])
+        };
+        add(&mut site, "/", original.clone());
+        add(
+            &mut site,
+            "/alias",
+            Page {
+                canonical: Some(url("https://other.example/")),
+                ..original.clone()
+            },
+        );
+        add(
+            &mut site,
+            "/hidden",
+            Page {
+                noindex: true,
+                ..original.clone()
+            },
+        );
+        add(
+            &mut site,
+            "/linked",
+            Page {
+                noindex: true,
+                ..page(&[])
+            },
+        );
+        add(&mut site, "https://other.example/", original);
+        site.sitemap.insert(url("/"));
+        let mut options: Options = toml::from_str(
+            r#"
+            ["graph.depth"]
+            max = 0
+            ["graph.orphan"]
+            include_nonindexable = false
+        "#,
+        )
+        .unwrap();
+        assert!(analyze(&url("/"), &site, &options).is_empty());
+        for rule in [
+            "graph.orphan",
+            "duplicate.title",
+            "duplicate.description",
+            "duplicate.h1",
+            "duplicate.content",
+        ] {
+            options.insert(
+                rule.into(),
+                toml::from_str("include_nonindexable = true").unwrap(),
+            );
+            let f = analyze(&url("/"), &site, &options);
+            let mut expected = vec![url("/alias"), url("/hidden")];
+            if rule != "graph.orphan" {
+                expected.insert(0, url("/"));
+            }
+            assert_eq!(affected(&f, rule), expected);
+            assert_eq!(f.len(), expected.len());
+            options.remove(rule);
+        }
+    }
+
+    #[test]
+    fn suppress_noindex_targets_only_on_explicitly_configured_all_noindex_sites() {
+        let mut site = Site::default();
+        let hidden = Page {
+            noindex: true,
+            ..Page::default()
+        };
+        add(
+            &mut site,
+            "/",
+            Page {
+                canonical: Some(url("/target")),
+                ..hidden.clone()
+            },
+        );
+        add(&mut site, "/target", hidden);
+        add(&mut site, "https://other.example/", page(&[]));
+        let options: Options = toml::from_str(
+            r#"["canonical.noindex"]
+            ignore_when_all_noindex = true"#,
+        )
+        .unwrap();
+        assert_eq!(
+            affected(
+                &analyze(&url("/"), &site, &Options::new()),
+                "canonical.noindex"
+            ),
+            [url("/")]
+        );
+        assert!(analyze(&url("/"), &site, &options).is_empty());
+        add(
+            &mut site,
+            "/other",
+            Page {
+                canonical: Some(url("https://other.example/")),
+                ..Page::default()
+            },
+        );
+        assert_eq!(
+            affected(&analyze(&url("/"), &site, &options), "canonical.noindex"),
+            [url("/")]
         );
     }
 }

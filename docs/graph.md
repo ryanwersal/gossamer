@@ -14,8 +14,8 @@ excluded paths before acting on missing links or sitemap entries.
 ## Navigation
 
 Only `a` links count as clicks. The root starts at zero and redirects cost
-zero clicks. Navigation can pass through non-indexable pages. Only indexable
-destinations receive these findings.
+zero clicks. Navigation can pass through non-indexable pages. By default, only
+indexable destinations receive these findings.
 
 - `graph.orphan` identifies a page outside the root traversal with no incoming
   navigation from another internal page. Self-links through redirects do not count.
@@ -39,8 +39,36 @@ or declare another canonical.
 
 `duplicate.title`, `duplicate.description` and `duplicate.h1` compare nonempty
 values after lowercasing and collapsing whitespace. `duplicate.content`
-compares nonzero content hashes. Each indexable member of a duplicate group
+compares nonzero content hashes. Each included member of a duplicate group
 gets the group size and one matching URL.
+
+## Staging sites
+
+Set `include_nonindexable = true` separately for `graph.orphan`, `duplicate.title`,
+`duplicate.description`, `duplicate.h1` or `duplicate.content` to include pages
+that request `noindex` or declare a different canonical URL. Each option
+defaults to false. Duplicate groups include all eligible pages for that rule.
+Depth, reachability and sitemap checks retain their usual scope.
+
+For a staging site that intentionally sets `noindex` everywhere, enable
+`ignore_when_all_noindex` on `canonical.noindex`. This suppresses that rule
+only when every parsed internal 2xx page in the crawl has `noindex`. Even
+one page without the directive keeps the rule active. The default is false
+because a partial crawl may miss pages that allow indexing.
+
+This example enables orphan and title checks for staging pages and allows
+canonical targets on an intentionally excluded site.
+
+```toml
+["graph.orphan"]
+include_nonindexable = true
+
+["duplicate.title"]
+include_nonindexable = true
+
+["canonical.noindex"]
+ignore_when_all_noindex = true
+```
 
 ## Redirects and canonicals
 
