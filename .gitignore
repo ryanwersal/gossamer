@@ -1,0 +1,4 @@
+/target/
+.gossamer/
+.env
+.DS_Store

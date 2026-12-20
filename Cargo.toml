@@ -1,0 +1,27 @@
+[package]
+name = "gossamer"
+version = "0.1.0"
+edition = "2024"
+description = "Concurrent SEO linter and link checker"
+repository = "https://github.com/ryanwersal/gossamer"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+futures = "0.3"
+globset = "0.4"
+percent-encoding = "2"
+pulldown-cmark = "0.13"
+quick-xml = "0.38"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "gzip", "brotli", "deflate", "http2", "stream"] }
+robotstxt = "0.3"
+rusqlite = { version = "0.38", features = ["bundled"] }
+scraper = "0.25"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+toml = "1"
+url = { version = "2", features = ["serde"] }
+walkdir = "2"
