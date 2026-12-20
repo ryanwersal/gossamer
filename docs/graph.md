@@ -26,7 +26,7 @@ indexable destinations receive these findings.
   to change the limit. For example, the following table allows four clicks.
 
 ```toml
-["graph.depth"]
+[rules."graph.depth"]
 max = 4
 ```
 
@@ -60,13 +60,13 @@ This example enables orphan and title checks for staging pages and allows
 canonical targets on an intentionally excluded site.
 
 ```toml
-["graph.orphan"]
+[rules."graph.orphan"]
 include_nonindexable = true
 
-["duplicate.title"]
+[rules."duplicate.title"]
 include_nonindexable = true
 
-["canonical.noindex"]
+[rules."canonical.noindex"]
 ignore_when_all_noindex = true
 ```
 

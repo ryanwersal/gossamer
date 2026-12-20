@@ -27,7 +27,7 @@ pub const RULES: &[Rule] = &[
         "warn",
         "Path has an empty interior segment",
     ),
-    Rule::new("url.repeated-path", "warn", "Adjacent path segments repeat"),
+    Rule::new("url.repeated-path", "warn", "A path segment repeats"),
     Rule::new("url.deep", "info", "Path exceeds the segment threshold"),
     Rule::new(
         "url.parameters",
@@ -423,7 +423,10 @@ impl Audit<'_> {
             (path.chars().any(char::is_whitespace), "url.space"),
             (!path.is_ascii(), "url.non-ascii"),
             (url.path().contains("//"), "url.double-slash"),
-            (parts.windows(2).any(|p| p[0] == p[1]), "url.repeated-path"),
+            (
+                parts.iter().collect::<BTreeSet<_>>().len() != parts.len(),
+                "url.repeated-path",
+            ),
             (
                 !url.username().is_empty() || url.password().is_some(),
                 "url.credentials",

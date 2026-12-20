@@ -199,9 +199,9 @@ pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
             .map(|link| key(&link.url))
             .filter(|target| target != url && responses.contains_key(target))
             .collect();
-        for target in &links {
-            if redirects(responses[target]) {
-                findings.push(Finding::new(url, "redirect.internal-link", target));
+        for link in &page.links {
+            if link.kind == "a" && responses.get(&key(&link.url)).is_some_and(|r| redirects(r)) {
+                findings.push(Finding::new(url, "redirect.internal-link", &link.url));
             }
         }
         navigation.insert(url.clone(), links);
@@ -539,8 +539,19 @@ mod tests {
         assert_eq!(affected(&f, "graph.depth"), [url("/c")]);
         assert_eq!(affected(&f, "graph.orphan"), [url("/alone")]);
         assert_eq!(affected(&f, "graph.unreachable"), [url("/x"), url("/y")]);
-        assert_eq!(affected(&f, "redirect.internal-link"), [url("/start")]);
-        assert_eq!(f.len(), 5);
+        let redirects: Vec<_> = f
+            .iter()
+            .filter(|item| item.rule == "redirect.internal-link")
+            .map(|item| (&item.url, &item.evidence))
+            .collect();
+        let start = url("/start").to_string();
+        assert_eq!(
+            redirects,
+            [
+                (&start, &url("/old#one").to_string()),
+                (&start, &url("/old#two").to_string())
+            ]
+        );
     }
 
     #[test]

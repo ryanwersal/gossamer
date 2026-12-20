@@ -115,3 +115,22 @@ fn rule_registry_and_example_are_consistent() {
     let bad: Config = toml::from_str("[rules]\n\"title.mising\"='warn'").unwrap();
     assert!(bad.compile(&rules).is_err());
 }
+
+#[test]
+fn page_rules_separate_image_headings_and_navigation_from_main_copy() {
+    let url = Url::parse("https://example.org/docs/topic/docs/").unwrap();
+    let html = scraper::Html::parse_document(
+        r#"<nav>many links and more links</nav><main><h1><img alt="Heading"></h1><a href="/about">Find out more</a></main>"#,
+    );
+    let options = toml::from_str("[\"content.thin\"]\nmin=5").unwrap();
+    let (page, findings) = gossamer::page::analyze(&url, &html, &options);
+    assert_eq!(page.h1, "Heading");
+    for id in ["h1.image-only", "content.thin", "link.generic-anchor"] {
+        assert!(findings.iter().any(|f| f.rule == id), "{id}");
+    }
+    assert!(
+        gossamer::meta::analyze(&url, &Default::default(), Some(&html), &options)
+            .iter()
+            .any(|f| f.rule == "url.repeated-path")
+    );
+}

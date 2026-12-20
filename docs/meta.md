@@ -7,13 +7,13 @@ Call `meta::analyze` once per internal URL. Supply lowercase response header nam
 Each rule accepts a nonnegative integer `max` in its settings table. The rule fires above that value. These examples show the defaults in the map passed to the analyzer.
 
 ```toml
-["url.long"]
+[rules."url.long"]
 max = 115
 
-["url.deep"]
+[rules."url.deep"]
 max = 5
 
-["url.parameters"]
+[rules."url.parameters"]
 max = 1
 ```
 

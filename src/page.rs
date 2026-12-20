@@ -25,6 +25,11 @@ pub const RULES: &[Rule] = &[
         "Meta description outside the head",
     ),
     Rule::new("h1.missing", "warn", "No nonempty H1"),
+    Rule::new(
+        "h1.image-only",
+        "info",
+        "H1 relies on an image alternative and has no direct text",
+    ),
     Rule::new("h1.multiple", "warn", "Multiple H1 headings"),
     Rule::new("h1.too-long", "info", "Long H1 heading"),
     Rule::new("h2.missing", "info", "No nonempty H2"),
@@ -398,6 +403,7 @@ impl Audit<'_> {
                     | "here"
                     | "read more"
                     | "learn more"
+                    | "find out more"
                     | "more"
                     | "more info"
                     | "more information"
@@ -564,6 +570,9 @@ impl Headings {
         let tag = el.value().name();
         let level = usize::from(tag.as_bytes()[1] - b'0');
         let heading = text(el, true);
+        if level == 1 && !heading.is_empty() && text(el, false).is_empty() {
+            audit.report("h1.image-only", &heading)
+        }
         if level > self.last + 1 {
             audit.report(
                 "heading.skipped-level",
@@ -621,6 +630,8 @@ fn elements(root: ElementRef<'_>) -> impl Iterator<Item = (ElementRef<'_>, bool)
 }
 
 pub fn analyze(url: &Url, html: &Html, options: &Options) -> (Page, Vec<Finding>) {
+    static MAIN: LazyLock<Selector> =
+        LazyLock::new(|| Selector::parse("main, [role=main]").unwrap());
     static BODY: LazyLock<Selector> = LazyLock::new(|| Selector::parse("body").unwrap());
     let mut page = Page::default();
     let mut audit = Audit {
@@ -791,7 +802,21 @@ pub fn analyze(url: &Url, html: &Html, options: &Options) -> (Page, Vec<Finding>
             audit.report("content.placeholder", "lorem ipsum");
         }
     }
-    audit.limit("content.thin", page.words, "min", 200, "words");
+    let main_words = html
+        .select(&MAIN)
+        .next()
+        .map(|el| text(el, false).split_whitespace().count());
+    audit.limit(
+        "content.thin",
+        main_words.unwrap_or(page.words),
+        "min",
+        200,
+        if main_words.is_some() {
+            "main words"
+        } else {
+            "body words"
+        },
+    );
     (page, audit.findings)
 }
 

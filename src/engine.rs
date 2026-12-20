@@ -40,6 +40,11 @@ pub const RULES: &[Rule] = &[
         "warn",
         "Could not render a JavaScript candidate",
     ),
+    Rule::new(
+        "sitemap.production-canonical",
+        "info",
+        "Sitemap entry points at its configured production equivalent",
+    ),
     Rule::new("render.limit", "info", "JavaScript budget exhausted"),
     Rule::new(
         "render.changed",
@@ -188,8 +193,16 @@ impl Audit {
             ));
         }
         if let Some(p) = &mut a.response.page {
-            if let Some(url) = p.canonical.as_mut() {
-                *url = scope.map(url)
+            if let Some(target) = p.canonical.as_mut() {
+                let mapped = scope.map(target);
+                if mapped != *target && mapped == url && self.site.sitemap.contains(&url) {
+                    self.findings.push(Finding::new(
+                        &url,
+                        "sitemap.production-canonical",
+                        &*target,
+                    ));
+                }
+                *target = mapped;
             }
             for u in p.hreflang.values_mut() {
                 *u = scope.map(u)

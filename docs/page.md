@@ -18,7 +18,7 @@ counts use Unicode scalar values after whitespace normalization.
 | `description.too-long` | max | 155 | First meta description, characters |
 | `h1.too-long` | max | 70 | Each H1, characters |
 | `h2.too-long` | max | 70 | Each H2, characters |
-| `content.thin` | min | 200 | Body words |
+| `content.thin` | min | 200 | Main landmark words, falling back to body words |
 | `image.long-alt` | max | 100 | Alt text, characters |
 | `link.long-anchor` | max | 100 | Link name, characters |
 | `link.high-internal` | max | 100 | Followed links to other pages on the same host |
@@ -27,10 +27,10 @@ counts use Unicode scalar values after whitespace normalization.
 For example, these entries in the options map allow longer titles and shorter pages.
 
 ```toml
-["title.too-long"]
+[rules."title.too-long"]
 max = 65
 
-["content.thin"]
+[rules."content.thin"]
 min = 150
 ```
 
@@ -53,7 +53,7 @@ The first resolved canonical and first alternate per lowercase language tag
 populate the page. Robots and Googlebot meta directives containing noindex or
 none set the noindex flag. Separate metadata rules handle validation.
 
-Body words are whitespace-separated tokens. Block boundaries add spaces.
+The thin content rule prefers the first main landmark to avoid counting site navigation. Body words are whitespace-separated tokens. Block boundaries add spaces.
 The analyzer skips hidden descendants, templates, scripts, styles, noscript,
 SVG and titles. Normalized body text supplies the case-sensitive FNV-1a
 fingerprint. Empty text has hash zero.

@@ -18,10 +18,10 @@ Each full rule ID in `Options` accepts its own `max_pixels` setting. For example
 these TOML tables show the options map directly.
 
 ```toml
-["title.too-wide"]
+[rules."title.too-wide"]
 max_pixels = 600
 
-["description.too-wide"]
+[rules."description.too-wide"]
 max_pixels = 1000
 ```
 
