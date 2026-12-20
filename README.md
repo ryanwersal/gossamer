@@ -1,0 +1,182 @@
+# Gossamer
+
+[![Linux](https://github.com/ryanwersal/gossamer/actions/workflows/linux.yml/badge.svg)](https://github.com/ryanwersal/gossamer/actions/workflows/linux.yml)
+
+A concurrent SEO linter and link checker for websites and documentation. Crawl a site, inspect the evidence behind a finding, then gate CI on regressions. Change a threshold and rerun the checks from a local SQLite snapshot without another network request.
+
+## Install
+
+On Apple Silicon or Intel macOS, use Homebrew.
+
+```sh
+brew install --cask ryanwersal/tools/gossamer
+```
+
+On Linux x86-64, download the [release](https://github.com/ryanwersal/gossamer/releases) built on Ubuntu 24.04. The binary uses system OpenSSL. This example pins a release for CI and verifies the archive.
+
+```sh
+set -eu
+version=0.1.0
+base=https://github.com/ryanwersal/gossamer/releases/download/v$version
+archive=gossamer_${version}_linux_amd64.tar.gz
+curl -fsSLO "$base/$archive"
+curl -fsSLO "$base/SHA256SUMS"
+grep "  $archive\$" SHA256SUMS | sha256sum -c -
+tar -xzf "$archive"
+./gossamer check --offline README.md docs
+```
+
+To build from source, use stable Rust and `cargo build --locked --release`. Linux build hosts need a C compiler, pkg-config and OpenSSL development headers. SQLite is bundled. [Linux CI](.github/workflows/linux.yml) tests, builds and runs the binary.
+
+## First audit
+
+```sh
+gossamer init
+gossamer rules
+gossamer explain title.too-long
+mkdir -p .gossamer
+gossamer crawl https://example.org/ --snapshot .gossamer/site.db \
+  --format json -o .gossamer/before.json --fail-on never
+gossamer lint .gossamer/site.db --format sarif -o .gossamer/audit.sarif
+```
+
+`init` writes [gossamer.toml](gossamer.example.toml) without overwriting existing files. Edit the URL before running a crawl without a positional URL. Use `-c path/to/site.toml` to select another file. Only load trusted configurations.
+
+Use a new crawl to compare deployments. Use `lint` to inspect the same captured inputs after a rule change. A snapshot includes page bodies, URLs, response metadata and any rendered HTML. Treat snapshots and findings as private site data. Successful captures replace the previous snapshot at that path. Replay cannot discover new pages or repeat external network probes.
+
+```sh
+gossamer crawl --baseline .gossamer/before.json --fail-on warn
+gossamer diff .gossamer/before.json .gossamer/after.json
+```
+
+[Reports](docs/report.md) support text, JSON, CSV and SARIF. Baselines are JSON arrays. Exit status 0 means the configured gate passed, 1 means findings reached the threshold, and 2 means a configuration or execution failure. The default threshold is `error`. Use `info`, `warn` or `never` to change it.
+
+## Control a staging crawl
+
+```toml
+[crawl]
+url = "https://preview.example.org/"
+production_origin = "https://example.org"
+seeds = ["/landing/"]
+sitemaps = ["/sitemap.xml", "/docs/sitemap.xml"]
+exclude = ["/admin/**", "/logout"]
+concurrency = 16
+requests_per_second = 10
+max_urls = 25000
+max_bytes = 8388608
+timeout_secs = 20
+retries = 2
+robots = true
+assets = true
+
+[auth.basic]
+username_env = "GOSSAMER_USERNAME"
+password_env = "GOSSAMER_PASSWORD"
+```
+
+- Credentials come from the named environment variables. Authenticated crawls require the exact configured origin over HTTPS or loopback. Other origins never receive these credentials.
+- Omit `sitemaps` for robots.txt discovery with a /sitemap.xml fallback. Sitemap indexes and additional seeds feed the crawl queue. `include` and `exclude` match URL paths. Exclusions win. Robots and sitemap discovery requests are separate from the page budget.
+- `production_origin` maps production paths to the preview for discovery and graph analysis. Raw canonical diagnostics preserve what appeared in the markup. This makes it possible to check production references on a protected preview.
+- `concurrency` bounds in-flight work. `requests_per_second` paces crawl requests. Set `assets = false` to limit resource fetching. A truncated crawl can affect orphan and duplicate findings.
+
+## Tune rules
+
+Use stable IDs to turn checks on or off and override severity by path. The `all` preset includes informational checks. The default `recommended` preset skips repeated heading text, multiple H2s and empty image alternatives. Start with `none` for an allowlist.
+
+```toml
+extends = "team.toml"
+
+[rules]
+preset = "all"
+"title.missing" = "error"
+"image.empty-alt" = "off"
+
+[rules."title.too-long"]
+severity = "warn"
+max = 65
+
+[[overrides]]
+paths = ["/legal/**"]
+rules = { "content.thin" = "off" }
+
+[[custom_rules]]
+id = "site.share-image"
+selector = "meta[property='og:image'][content]"
+min_count = 1
+severity = "warn"
+```
+
+`extends` resolves relative to the current configuration. Tables merge recursively. Arrays and scalar values replace inherited values. Omit the line for a standalone configuration. The last matching path override wins. Custom selectors accept `min_count` and `max_count`. To prohibit a selector set `max_count = 0`.
+
+| Check families | Reference |
+| --- | --- |
+| HTML, titles, content, headings and accessibility | [Page rules](docs/page.md), [document quality](docs/quality.md), [snippet estimates](docs/snippet.md) |
+| Headers, search directives, canonical, social and structured data | [Metadata](docs/meta.md) |
+| Depth, duplicate groups, orphans, redirects, language alternates and sitemaps | [Site graph](docs/graph.md) |
+| Local files, HTTP probes, fragments and asset references | [Local files](docs/local.md), [network policies](docs/links.md), [CSS](docs/css.md) |
+
+For native checks, add a `Check` entry in [checks.rs](src/checks.rs) with rule metadata and an evaluator over the shared response. Registration, severity, overrides and reporting follow from that entry. Group checks requiring the same HTML traversal in a module and export its rule list through [engine::rules](src/engine.rs). Use synthetic fixtures for passing and failing cases.
+
+## Check links
+
+```sh
+gossamer check README.md 'docs/**/*.md' public --root public
+gossamer check --offline docs
+gossamer check https://example.org/docs/
+gossamer crawl --external
+```
+
+`check` probes remote links by default. `crawl` stays on the start origin by default. A direct URL passed to `check` tests that destination. Use `crawl` to discover links on a page. Remote checks share results across sources, fall back from HEAD to GET, respect retry delays, and distinguish blocked requests from confirmed broken links.
+
+```toml
+[links]
+external_fragments = true
+concurrency = 32
+per_host = 4
+
+[links.hosts."docs.example.org"]
+method = "get"
+retries = 1
+concurrency = 2
+
+[links.hosts."partners.example.org"]
+skip = true
+```
+
+Use `accept = [403]` on a specific host only if you intend to count that status as success. A skipped or accepted challenge does not verify the destination content.
+
+## Answer engine optimization
+
+```sh
+gossamer crawl --aeo --snapshot .gossamer/answers.db
+gossamer lint .gossamer/answers.db --aeo --citations observations.json
+```
+
+Ordinary crawls include answer checks. `--aeo` focuses the report and explicitly probes /llms.txt during a crawl. These checks measure published signals. Actual citations require observations.
+
+1. Set [per-agent expectations](docs/access.md) independently for search, user fetches, training and product controls. Inspect conflicts in declared content preferences.
+2. Review [snippet restrictions and answer content](docs/answers.md), including excluded passages, heading links, article shells and provenance.
+3. Verify [llms.txt structure](docs/geo.md) and [Markdown resources](docs/markdown.md) against crawled targets. These are optional publishing conventions.
+4. Supply [observed answers](docs/citations.md) to catch missing, redirected, broken or unexpected citations in CI. The checker never sends the observations to a provider.
+
+```toml
+[rules."aeo.access".agents]
+OAI-SearchBot = "allow"
+Claude-SearchBot = "allow"
+GPTBot = "block"
+```
+
+## JavaScript as a last resort
+
+HTTP-only scans are the default. Install the optional [sandboxed Chromium helper](docs/render.md) before enabling rendering.
+
+```toml
+[crawl]
+render = "auto"
+render_paths = ["/interactive/**"]
+render_limit = 10
+render_concurrency = 2
+render_timeout_secs = 10
+```
+
+`auto` selects sparse scripted pages and explicitly matched paths. `always` selects all HTML pages within the budget. Rust supplies the original response to the browser and handles permitted same-origin GETs. Each page gets a fresh browser. Gossamer compares the DOM with the raw response, keeps diagnostics from both and retains discovered links. Sites requiring third-party scripts, cookies, redirects or long hydration can produce incomplete renders.

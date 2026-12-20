@@ -24,7 +24,7 @@ jobs:
       - run: cargo +stable build --locked --release
       - name: Smoke-test CLI and package Linux binary
         run: |
-          target/release/gossamer check --offline docs
+          target/release/gossamer check --offline README.md docs
           target/release/gossamer rules
           version=$(target/release/gossamer --version | cut -d' ' -f2)
           tar -C target/release -czf "$PWD/gossamer_${version}_linux_amd64.tar.gz" gossamer

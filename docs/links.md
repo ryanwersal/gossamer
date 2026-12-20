@@ -7,8 +7,8 @@ same source and target produce one finding. The checker does not discover links.
 At each hop the checker removes the fragment and looks in `Site.responses`.
 A recorded failure is final. A recorded success can validate a fragment against
 `Page.ids`. With no recorded response, the default is to stop silently. Enabling
-`external` probes uncrawled HTTP and HTTPS URLs, including uncrawled paths on
-the same site. Remote settings never override a recorded response.
+`external` probes uncrawled HTTP and HTTPS URLs. During a site crawl, an
+uncrawled hop on the start origin stays excluded, even after an external redirect. Remote settings never override a recorded response.
 
 ## Configuration
 
