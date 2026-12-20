@@ -1,0 +1,71 @@
+# HTML page analysis
+
+`page::analyze` reads a parsed document and returns a `Page` and findings. The
+caller applies severity overrides using `page::RULES`. The analyzer does not
+fetch resources, run scripts, compute styles or measure rendered pixel widths.
+
+## Thresholds
+
+Each rule reads a nonnegative integer from its own TOML table. Missing,
+negative or noninteger settings use the defaults. Equality passes. Character
+counts use Unicode scalar values after whitespace normalization.
+
+| Rule | Setting | Default | Measure |
+| --- | --- | ---: | --- |
+| `title.too-short` | min | 30 | First title, characters |
+| `title.too-long` | max | 60 | First title, characters |
+| `description.too-short` | min | 70 | First meta description, characters |
+| `description.too-long` | max | 155 | First meta description, characters |
+| `h1.too-long` | max | 70 | Each H1, characters |
+| `h2.too-long` | max | 70 | Each H2, characters |
+| `content.thin` | min | 200 | Body words |
+| `image.long-alt` | max | 100 | Alt text, characters |
+| `link.long-anchor` | max | 100 | Link name, characters |
+| `link.high-internal` | max | 100 | Followed links to other pages on the same host |
+| `link.high-external` | max | 100 | Followed links to other hosts |
+
+For example, these entries in the options map allow longer titles and shorter pages.
+
+```toml
+["title.too-long"]
+max = 65
+
+["content.thin"]
+min = 150
+```
+
+A blank first title or description triggers the missing rule. The analyzer also
+checks for multiple elements, placement outside the head and a title repeating
+the first nonempty H1. Heading checks cover empty, repeated and skipped levels
+from H1 through H6. Multiple H2s are informational.
+
+## Extraction
+
+The first base href controls URL resolution. The page retains fragments,
+document order, repeated links, element IDs and legacy named anchors.
+Navigation from anchors and image maps has kind `a`. Other kinds include
+`canonical`, `hreflang`, `stylesheet`, `script`, `image` (including srcset),
+`iframe`, `video`, `audio`, `media`, `form` and pagination relations.
+JavaScript links produce a finding and are omitted. Counts use HTTP(S)
+navigation occurrences, exclude rel=nofollow and ignore same-page fragments.
+
+The first resolved canonical and first alternate per lowercase language tag
+populate the page. Robots and Googlebot meta directives containing noindex or
+none set the noindex flag. Separate metadata rules handle validation.
+
+Body words are whitespace-separated tokens. Block boundaries add spaces.
+The analyzer skips hidden descendants, templates, scripts, styles, noscript,
+SVG and titles. Normalized body text supplies the case-sensitive FNV-1a
+fingerprint. Empty text has hash zero.
+
+## Accessibility checks
+
+Link and button names use referenced labels, aria-label, content (including
+image alternatives) and title fallback. An unnamed image-only link can trigger
+both `link.empty-anchor` and `image.missing-alt`. Empty alt text gets a separate
+informational check because decorative images can legitimately have empty alt.
+
+Checks include form labels, frame titles, duplicate IDs, main landmarks,
+positive tabindex, and viewport settings that disable zoom or set maximum-scale
+below 2. The language check tests tag structure without consulting a language
+registry. These static checks approximate accessible names and visibility.

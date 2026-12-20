@@ -1,0 +1,1041 @@
+use crate::{Finding, Link, Options, Page, Rule};
+use scraper::{ElementRef, Html, Selector};
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
+use url::Url;
+
+pub const RULES: &[Rule] = &[
+    Rule::new("title.missing", "error", "Page title is missing or empty"),
+    Rule::new("title.multiple", "error", "Multiple page titles"),
+    Rule::new("title.too-short", "info", "Short page title"),
+    Rule::new("title.too-long", "warn", "Long page title"),
+    Rule::new("title.same-as-h1", "info", "Title repeats the main heading"),
+    Rule::new("title.outside-head", "warn", "Page title outside the head"),
+    Rule::new(
+        "description.missing",
+        "warn",
+        "Meta description is missing or empty",
+    ),
+    Rule::new("description.multiple", "warn", "Multiple meta descriptions"),
+    Rule::new("description.too-short", "info", "Short meta description"),
+    Rule::new("description.too-long", "warn", "Long meta description"),
+    Rule::new(
+        "description.outside-head",
+        "warn",
+        "Meta description outside the head",
+    ),
+    Rule::new("h1.missing", "warn", "No nonempty H1"),
+    Rule::new("h1.multiple", "warn", "Multiple H1 headings"),
+    Rule::new("h1.too-long", "info", "Long H1 heading"),
+    Rule::new("h2.missing", "info", "No nonempty H2"),
+    Rule::new("h2.multiple", "info", "Multiple H2 headings"),
+    Rule::new("h2.too-long", "info", "Long H2 heading"),
+    Rule::new("heading.empty", "warn", "Empty heading"),
+    Rule::new(
+        "heading.skipped-level",
+        "warn",
+        "Heading sequence skips a level",
+    ),
+    Rule::new(
+        "heading.repeated",
+        "info",
+        "Heading text repeated on the page",
+    ),
+    Rule::new("content.thin", "warn", "Low word count"),
+    Rule::new("content.placeholder", "warn", "Placeholder text in body"),
+    Rule::new("image.missing-alt", "warn", "Image has no alt attribute"),
+    Rule::new(
+        "image.empty-alt",
+        "info",
+        "Check that an image with empty alt is decorative",
+    ),
+    Rule::new("image.long-alt", "info", "Long image alternative"),
+    Rule::new(
+        "image.generic-alt",
+        "info",
+        "Image alternative is generic or a filename",
+    ),
+    Rule::new(
+        "image.missing-dimensions",
+        "info",
+        "Image lacks explicit width or height",
+    ),
+    Rule::new(
+        "link.empty-href",
+        "warn",
+        "Empty or placeholder link destination",
+    ),
+    Rule::new("link.invalid-href", "warn", "Unresolvable link destination"),
+    Rule::new("link.javascript", "warn", "JavaScript link destination"),
+    Rule::new("link.empty-anchor", "warn", "Link has no accessible name"),
+    Rule::new(
+        "link.generic-anchor",
+        "info",
+        "Link text is not descriptive",
+    ),
+    Rule::new("link.long-anchor", "info", "Long link text"),
+    Rule::new(
+        "link.no-internal",
+        "info",
+        "No followed links to another internal page",
+    ),
+    Rule::new("link.high-internal", "info", "Many followed internal links"),
+    Rule::new("link.high-external", "info", "Many followed external links"),
+    Rule::new(
+        "link.internal-nofollow",
+        "info",
+        "Internal link marked nofollow",
+    ),
+    Rule::new("lang.missing", "warn", "Missing document language"),
+    Rule::new("lang.invalid", "warn", "Malformed document language tag"),
+    Rule::new("accessibility.duplicate-id", "warn", "Duplicate element ID"),
+    Rule::new(
+        "accessibility.unlabeled-control",
+        "warn",
+        "Form control lacks a label",
+    ),
+    Rule::new("accessibility.empty-button", "warn", "Button lacks a name"),
+    Rule::new("accessibility.iframe-title", "warn", "Frame lacks a title"),
+    Rule::new(
+        "accessibility.positive-tabindex",
+        "info",
+        "Positive tabindex overrides document order",
+    ),
+    Rule::new(
+        "accessibility.missing-main",
+        "info",
+        "Missing main landmark",
+    ),
+    Rule::new(
+        "accessibility.multiple-main",
+        "warn",
+        "Multiple main landmarks",
+    ),
+    Rule::new(
+        "accessibility.zoom-disabled",
+        "warn",
+        "Viewport restricts zoom",
+    ),
+];
+
+struct Audit<'a> {
+    url: &'a Url,
+    options: &'a Options,
+    findings: Vec<Finding>,
+    internal: usize,
+    external: usize,
+}
+
+impl Audit<'_> {
+    fn report(&mut self, rule: &str, evidence: impl ToString) {
+        let mut evidence = evidence.to_string();
+        if let Some((end, _)) = evidence.char_indices().nth(240) {
+            evidence.truncate(end);
+            evidence.push('…');
+        }
+        self.findings.push(Finding::new(self.url, rule, evidence));
+    }
+
+    fn limit(&mut self, rule: &str, value: usize, key: &str, default: usize, unit: &str) {
+        let limit = self
+            .options
+            .get(rule)
+            .and_then(|table| table.get(key))
+            .and_then(toml::Value::as_integer)
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(default);
+        if (key == "min" && value < limit) || (key == "max" && value > limit) {
+            self.report(rule, format!("{value} {unit} ({key} {limit})"));
+        }
+    }
+
+    fn metadata(&mut self, values: &[String], category: &str, min: usize, max: usize) {
+        if values.len() > 1 {
+            self.report(&format!("{category}.multiple"), values.len());
+        }
+        let count = values.first().map_or(0, |s| s.chars().count());
+        if count == 0 {
+            self.report(&format!("{category}.missing"), "missing or blank");
+        } else {
+            self.limit(
+                &format!("{category}.too-short"),
+                count,
+                "min",
+                min,
+                "characters",
+            );
+            self.limit(
+                &format!("{category}.too-long"),
+                count,
+                "max",
+                max,
+                "characters",
+            );
+        }
+    }
+}
+
+fn normalize(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn attr<'a>(el: ElementRef<'a>, key: &str) -> &'a str {
+    el.attr(key).unwrap_or_default().trim()
+}
+
+fn token(value: &str, token: &str) -> bool {
+    value
+        .split_ascii_whitespace()
+        .any(|s| s.eq_ignore_ascii_case(token))
+}
+
+// Keep adjacent inline text together and separate block boundaries on both sides.
+fn text(root: ElementRef<'_>, alternatives: bool) -> String {
+    let mut out = String::new();
+    let mut stack = vec![(root.children(), false)];
+    while let Some((children, block)) = stack.last_mut() {
+        let Some(current) = children.next() else {
+            if *block {
+                out.push(' ');
+            }
+            stack.pop();
+            continue;
+        };
+        if let Some(t) = current.value().as_text() {
+            out.push_str(t);
+        } else if let Some(child) = ElementRef::wrap(current) {
+            let tag = child.value().name();
+            if matches!(
+                tag,
+                "script" | "style" | "template" | "noscript" | "head" | "svg" | "title"
+            ) || child.attr("hidden").is_some()
+                || (alternatives && attr(child, "aria-hidden").eq_ignore_ascii_case("true"))
+                || (root.value().name() == "label"
+                    && matches!(tag, "select" | "textarea" | "button"))
+            {
+                continue;
+            }
+            if alternatives && tag == "img" {
+                out.push_str(attr(child, "alt"));
+            }
+            let block = matches!(
+                tag,
+                "address"
+                    | "article"
+                    | "aside"
+                    | "blockquote"
+                    | "br"
+                    | "div"
+                    | "dl"
+                    | "dt"
+                    | "dd"
+                    | "fieldset"
+                    | "figure"
+                    | "figcaption"
+                    | "footer"
+                    | "form"
+                    | "h1"
+                    | "h2"
+                    | "h3"
+                    | "h4"
+                    | "h5"
+                    | "h6"
+                    | "header"
+                    | "hr"
+                    | "li"
+                    | "main"
+                    | "nav"
+                    | "ol"
+                    | "p"
+                    | "pre"
+                    | "section"
+                    | "table"
+                    | "td"
+                    | "th"
+                    | "tr"
+                    | "ul"
+            );
+            if block {
+                out.push(' ');
+            }
+            stack.push((child.children(), block));
+        }
+    }
+    normalize(&out)
+}
+
+type Elements<'a> = HashMap<&'a str, ElementRef<'a>>;
+
+fn name(el: ElementRef<'_>, ids: &Elements<'_>) -> String {
+    let referenced = attr(el, "aria-labelledby")
+        .split_ascii_whitespace()
+        .filter_map(|id| ids.get(id))
+        .map(|target| text(*target, true))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !referenced.is_empty() {
+        return referenced;
+    }
+    let label = attr(el, "aria-label");
+    if !label.is_empty() {
+        return normalize(label);
+    }
+    let content = match el.value().name() {
+        "area" => normalize(attr(el, "alt")),
+        "input" if attr(el, "type").eq_ignore_ascii_case("image") => normalize(attr(el, "alt")),
+        "input" if attr(el, "type").eq_ignore_ascii_case("button") => normalize(attr(el, "value")),
+        "input" | "select" | "textarea" => String::new(),
+        _ => text(el, true),
+    };
+    if content.is_empty() {
+        normalize(attr(el, "title"))
+    } else {
+        content
+    }
+}
+
+fn add(page: &mut Page, base: &Url, raw: &str, kind: &str, text: &str) {
+    if !raw.is_empty()
+        && let Ok(url) = base.join(raw)
+    {
+        page.links.push(Link {
+            url,
+            kind: kind.into(),
+            text: text.into(),
+        });
+    }
+}
+
+fn related(page: &mut Page, base: &Url, el: ElementRef<'_>) {
+    let raw = attr(el, "href");
+    if raw.is_empty() {
+        return;
+    }
+    let Ok(url) = base.join(raw) else {
+        return;
+    };
+    let rel = attr(el, "rel");
+    let lang = attr(el, "hreflang");
+    let kind = if token(rel, "canonical") {
+        page.canonical.get_or_insert_with(|| url.clone());
+        "canonical"
+    } else if token(rel, "alternate") && !lang.is_empty() {
+        page.hreflang
+            .entry(lang.to_ascii_lowercase())
+            .or_insert_with(|| url.clone());
+        "hreflang"
+    } else if token(rel, "stylesheet") {
+        "stylesheet"
+    } else if token(rel, "icon") || token(rel, "apple-touch-icon") {
+        "image"
+    } else if token(rel, "preload") {
+        match attr(el, "as") {
+            "style" => "stylesheet",
+            "image" => "image",
+            "script" => "script",
+            "font" => "font",
+            _ => "preload",
+        }
+    } else if token(rel, "modulepreload") {
+        "script"
+    } else if token(rel, "next") {
+        "next"
+    } else if token(rel, "prev") {
+        "prev"
+    } else if token(rel, "alternate") {
+        "alternate"
+    } else {
+        return;
+    };
+    page.links.push(Link {
+        url,
+        kind: kind.into(),
+        text: lang.into(),
+    });
+}
+
+fn srcset(page: &mut Page, base: &Url, el: ElementRef<'_>) {
+    // Commas inside a URL (especially a data URL) are part of the candidate.
+    let mut rest = attr(el, "srcset");
+    while !rest.is_empty() {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+        let end = rest
+            .find(|c: char| c.is_ascii_whitespace())
+            .unwrap_or(rest.len());
+        let candidate = &rest[..end];
+        add(
+            page,
+            base,
+            candidate.trim_end_matches(','),
+            "image",
+            attr(el, "alt"),
+        );
+        rest = &rest[end..];
+        if !candidate.ends_with(',') {
+            rest = rest.split_once(',').map_or("", |(_, remaining)| remaining);
+        }
+    }
+}
+
+impl Audit<'_> {
+    fn navigation(&mut self, page: &mut Page, base: &Url, el: ElementRef<'_>, ids: &Elements<'_>) {
+        let Some(raw) = el.attr("href").map(str::trim) else {
+            return;
+        };
+        let label = name(el, ids);
+        if raw.is_empty() || raw == "#" {
+            self.report("link.empty-href", &label);
+        }
+        if label.is_empty() {
+            self.report("link.empty-anchor", raw);
+        } else {
+            let lower = label.to_lowercase();
+            if matches!(
+                lower.trim_end_matches(['.', '!', '…', '›', '→']).trim_end(),
+                "click"
+                    | "click here"
+                    | "here"
+                    | "read more"
+                    | "learn more"
+                    | "more"
+                    | "more info"
+                    | "more information"
+                    | "link"
+                    | "this link"
+                    | "details"
+                    | "view more"
+            ) {
+                self.report("link.generic-anchor", format!("{label} ({raw})"));
+            }
+            self.limit(
+                "link.long-anchor",
+                label.chars().count(),
+                "max",
+                100,
+                "characters",
+            );
+        }
+        let Ok(url) = base.join(raw) else {
+            self.report("link.invalid-href", raw);
+            return;
+        };
+        if url.scheme() == "javascript" {
+            self.report("link.javascript", &label);
+            return;
+        }
+        if matches!(url.scheme(), "http" | "https") {
+            let internal = url.host_str() == self.url.host_str();
+            if token(attr(el, "rel"), "nofollow") {
+                if internal {
+                    self.report("link.internal-nofollow", &url);
+                }
+            } else if !internal {
+                self.external += 1;
+            } else if url[..url::Position::AfterQuery] != self.url[..url::Position::AfterQuery] {
+                self.internal += 1;
+            }
+        }
+        page.links.push(Link {
+            url,
+            kind: "a".into(),
+            text: label,
+        });
+    }
+
+    fn image(&mut self, el: ElementRef<'_>) {
+        let src = attr(el, "src");
+        let alt = normalize(attr(el, "alt"));
+        if el.attr("alt").is_none() {
+            self.report("image.missing-alt", src);
+        } else if alt.is_empty() {
+            if !matches!(attr(el, "role"), "none" | "presentation")
+                && attr(el, "aria-hidden") != "true"
+            {
+                self.report("image.empty-alt", src);
+            }
+        } else {
+            self.limit(
+                "image.long-alt",
+                alt.chars().count(),
+                "max",
+                100,
+                "characters",
+            );
+            let lower = alt.to_lowercase();
+            if matches!(
+                lower.as_str(),
+                "image" | "photo" | "picture" | "graphic" | "img"
+            ) || lower.rsplit_once('.').is_some_and(|(_, ext)| {
+                matches!(
+                    ext,
+                    "jpg" | "jpeg" | "png" | "webp" | "gif" | "svg" | "avif"
+                )
+            }) {
+                self.report("image.generic-alt", alt);
+            }
+        }
+        if attr(el, "width").is_empty() || attr(el, "height").is_empty() {
+            self.report("image.missing-dimensions", src);
+        }
+    }
+
+    fn control(&mut self, el: ElementRef<'_>, ids: &Elements<'_>, labels: &HashSet<&str>) {
+        let kind = attr(el, "type").to_ascii_lowercase();
+        if el.value().name() == "input" && matches!(kind.as_str(), "hidden" | "submit" | "reset") {
+            return;
+        }
+        if !name(el, ids).is_empty() {
+            return;
+        }
+        let id = attr(el, "id");
+        let wrapped = el.ancestors().filter_map(ElementRef::wrap).any(|p| {
+            p.value().name() == "label" && p.attr("for").is_none() && !text(p, true).is_empty()
+        });
+        if wrapped || labels.contains(id) {
+            return;
+        }
+        let rule = if el.value().name() == "button"
+            || (el.value().name() == "input" && matches!(kind.as_str(), "button" | "image"))
+        {
+            "accessibility.empty-button"
+        } else {
+            "accessibility.unlabeled-control"
+        };
+        self.report(
+            rule,
+            format!("{} id={id} name={}", el.value().name(), attr(el, "name")),
+        );
+    }
+}
+
+fn valid_lang(lang: &str) -> bool {
+    let mut parts = lang.split('-');
+    let primary = parts.next().unwrap_or_default();
+    let mut private = primary.eq_ignore_ascii_case("x");
+    let mut needs_value = primary.len() == 1;
+    if (!(2..=8).contains(&primary.len()) && !private && !primary.eq_ignore_ascii_case("i"))
+        || !primary.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    for s in parts {
+        if !(1..=8).contains(&s.len()) || !s.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return false;
+        }
+        if needs_value && !private && s.len() == 1 {
+            return false;
+        }
+        needs_value = !private && s.len() == 1;
+        private |= s.eq_ignore_ascii_case("x");
+    }
+    !needs_value
+}
+
+fn excludes_index(content: &str) -> bool {
+    content
+        .split(|c: char| c == ',' || c.is_ascii_whitespace())
+        .any(|s| s.eq_ignore_ascii_case("noindex") || s.eq_ignore_ascii_case("none"))
+}
+
+fn restricts_zoom(content: &str) -> bool {
+    content
+        .split([',', ';'])
+        .filter_map(|s| s.split_once('='))
+        .any(
+            |(key, value)| match key.trim().to_ascii_lowercase().as_str() {
+                "user-scalable" => value.trim().eq_ignore_ascii_case("no") || value.trim() == "0",
+                "maximum-scale" => value.trim().parse::<f32>().is_ok_and(|n| n < 2.0),
+                _ => false,
+            },
+        )
+}
+
+#[derive(Default)]
+struct Headings {
+    last: usize,
+    counts: [usize; 2],
+    present: [bool; 2],
+    seen: HashSet<String>,
+}
+
+impl Headings {
+    fn record(&mut self, audit: &mut Audit<'_>, page: &mut Page, el: ElementRef<'_>) {
+        let tag = el.value().name();
+        let level = usize::from(tag.as_bytes()[1] - b'0');
+        let heading = text(el, true);
+        if level > self.last + 1 {
+            audit.report(
+                "heading.skipped-level",
+                format!("level {} to {tag}", self.last),
+            );
+        }
+        self.last = level;
+        if heading.is_empty() {
+            audit.report("heading.empty", tag);
+        } else if !self.seen.insert(heading.to_lowercase()) {
+            audit.report("heading.repeated", &heading);
+        }
+        if level <= 2 {
+            self.counts[level - 1] += 1;
+            self.present[level - 1] |= !heading.is_empty();
+            audit.limit(
+                if level == 1 {
+                    "h1.too-long"
+                } else {
+                    "h2.too-long"
+                },
+                heading.chars().count(),
+                "max",
+                70,
+                "characters",
+            );
+            if level == 1 && page.h1.is_empty() {
+                page.h1 = heading;
+            }
+        }
+    }
+}
+
+// Traverse in document order without entering inert template contents.
+fn elements(root: ElementRef<'_>) -> impl Iterator<Item = (ElementRef<'_>, bool)> {
+    let hidden = root.attr("hidden").is_some();
+    let mut stack = vec![(root.children(), hidden)];
+    std::iter::once((root, hidden)).chain(std::iter::from_fn(move || {
+        loop {
+            let (children, parent_hidden) = stack.last_mut()?;
+            let Some(node) = children.next() else {
+                stack.pop();
+                continue;
+            };
+            let Some(el) = ElementRef::wrap(node) else {
+                continue;
+            };
+            let hidden = *parent_hidden || el.attr("hidden").is_some();
+            if el.value().name() != "template" {
+                stack.push((el.children(), hidden));
+            }
+            return Some((el, hidden));
+        }
+    }))
+}
+
+pub fn analyze(url: &Url, html: &Html, options: &Options) -> (Page, Vec<Finding>) {
+    static BODY: LazyLock<Selector> = LazyLock::new(|| Selector::parse("body").unwrap());
+    let mut page = Page::default();
+    let mut audit = Audit {
+        url,
+        options,
+        findings: vec![],
+        internal: 0,
+        external: 0,
+    };
+    let root = html.root_element();
+    let lang = attr(root, "lang");
+    if lang.is_empty() {
+        audit.report("lang.missing", "html");
+    } else if !valid_lang(lang) {
+        audit.report("lang.invalid", lang);
+    }
+
+    let mut ids = Elements::new();
+    let mut labels = HashSet::new();
+    let mut base = None;
+    // Index forward references before inspecting links and controls.
+    for (el, _) in elements(root) {
+        let id = el.attr("id").unwrap_or_default();
+        if !id.is_empty() {
+            if ids.contains_key(id) {
+                audit.report("accessibility.duplicate-id", id);
+            } else {
+                ids.insert(id, el);
+            }
+            page.ids.insert(id.to_owned());
+        }
+        match el.value().name() {
+            "base" if base.is_none() && el.attr("href").is_some() => {
+                base = Some(
+                    url.join(attr(el, "href"))
+                        .ok()
+                        .filter(|u| !u.cannot_be_a_base())
+                        .unwrap_or_else(|| url.clone()),
+                );
+            }
+            "a" if !attr(el, "name").is_empty() => {
+                page.ids.insert(attr(el, "name").into());
+            }
+            "label" if !attr(el, "for").is_empty() && !text(el, true).is_empty() => {
+                labels.insert(attr(el, "for"));
+            }
+            _ => {}
+        }
+    }
+    let base = base.as_ref().unwrap_or(url);
+    let mut titles = vec![];
+    let mut descriptions = vec![];
+    let mut headings = Headings::default();
+    let mut mains = 0;
+    for (el, hidden) in elements(root) {
+        let tag = el.value().name();
+        if !hidden && attr(el, "tabindex").parse::<i32>().is_ok_and(|n| n > 0) {
+            audit.report("accessibility.positive-tabindex", tag);
+        }
+        if (tag == "main" || attr(el, "role") == "main") && !hidden {
+            mains += 1;
+        }
+        match tag {
+            "title" if el.value().name.ns.as_ref() == "http://www.w3.org/1999/xhtml" => {
+                let title = text(el, false);
+                if !el
+                    .parent()
+                    .and_then(ElementRef::wrap)
+                    .is_some_and(|p| p.value().name() == "head")
+                {
+                    audit.report("title.outside-head", &title);
+                }
+                titles.push(title);
+            }
+            "meta" => {
+                let content = attr(el, "content");
+                match attr(el, "name").to_ascii_lowercase().as_str() {
+                    "description" => {
+                        if !el
+                            .parent()
+                            .and_then(ElementRef::wrap)
+                            .is_some_and(|p| p.value().name() == "head")
+                        {
+                            audit.report("description.outside-head", content);
+                        }
+                        descriptions.push(normalize(content));
+                    }
+                    "robots" | "googlebot" => page.noindex |= excludes_index(content),
+                    "viewport" if restricts_zoom(content) => {
+                        audit.report("accessibility.zoom-disabled", content)
+                    }
+                    _ => {}
+                }
+            }
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if !hidden => {
+                headings.record(&mut audit, &mut page, el)
+            }
+            "a" | "area" => audit.navigation(&mut page, base, el, &ids),
+            "link" => related(&mut page, base, el),
+            "img" => {
+                if !hidden {
+                    audit.image(el);
+                }
+                add(&mut page, base, attr(el, "src"), "image", attr(el, "alt"));
+                srcset(&mut page, base, el);
+            }
+            "source" => {
+                srcset(&mut page, base, el);
+                add(&mut page, base, attr(el, "src"), "media", "");
+            }
+            "video" | "audio" | "script" | "iframe" | "embed" | "track" => {
+                if !hidden && tag == "iframe" && attr(el, "title").is_empty() {
+                    audit.report("accessibility.iframe-title", attr(el, "src"));
+                }
+                if tag == "video" {
+                    add(&mut page, base, attr(el, "poster"), "image", "");
+                }
+                add(&mut page, base, attr(el, "src"), tag, "");
+            }
+            "object" => add(&mut page, base, attr(el, "data"), "object", ""),
+            "form" => add(&mut page, base, attr(el, "action"), "form", ""),
+            "input" | "textarea" | "select" | "button" => {
+                if tag == "input" && attr(el, "type").eq_ignore_ascii_case("image") {
+                    add(&mut page, base, attr(el, "src"), "image", attr(el, "alt"));
+                }
+                if !hidden {
+                    audit.control(el, &ids, &labels);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    audit.metadata(&titles, "title", 30, 60);
+    audit.metadata(&descriptions, "description", 70, 155);
+    page.title = titles.into_iter().next().unwrap_or_default();
+    page.description = descriptions.into_iter().next().unwrap_or_default();
+    if !page.title.is_empty() && page.title.to_lowercase() == page.h1.to_lowercase() {
+        audit.report("title.same-as-h1", &page.title);
+    }
+    for (i, tag) in ["h1", "h2"].into_iter().enumerate() {
+        if !headings.present[i] {
+            audit.report(&format!("{tag}.missing"), tag);
+        }
+        if headings.counts[i] > 1 {
+            audit.report(&format!("{tag}.multiple"), headings.counts[i]);
+        }
+    }
+    match mains {
+        0 => audit.report("accessibility.missing-main", "main"),
+        1 => {}
+        _ => audit.report("accessibility.multiple-main", mains),
+    }
+    if audit.internal == 0 {
+        audit.report("link.no-internal", "0 followed internal links");
+    }
+    audit.limit("link.high-internal", audit.internal, "max", 100, "links");
+    audit.limit("link.high-external", audit.external, "max", 100, "links");
+
+    let content = text(html.select(&BODY).next().unwrap_or(root), false);
+    page.words = content.split_whitespace().count();
+    if !content.is_empty() {
+        // FNV-1a gives a repeatable fingerprint across crawl processes.
+        page.content_hash = content.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
+        if content.to_ascii_lowercase().contains("lorem ipsum") {
+            audit.report("content.placeholder", "lorem ipsum");
+        }
+    }
+    audit.limit("content.thin", page.words, "min", 200, "words");
+    (page, audit.findings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(html: &str, settings: &str) -> (Page, Vec<String>) {
+        let url = Url::parse("https://example.org/dir/page").unwrap();
+        let (page, findings) = analyze(
+            &url,
+            &Html::parse_document(html),
+            &toml::from_str(settings).unwrap(),
+        );
+        for f in &findings {
+            assert_eq!(f.url, url.as_str());
+            assert!(f.severity.is_empty());
+            assert!(RULES.iter().any(|r| r.id == f.rule), "{}", f.rule);
+        }
+        (page, findings.into_iter().map(|f| f.rule).collect())
+    }
+
+    #[test]
+    fn extracts_metadata_and_resolves_resources_in_order() {
+        let (p, _) = run(
+            r##"<html lang="en-GB"><head>
+            <title> A &amp; B </title><meta name="DESCRIPTION" content=" Two   words ">
+            <meta name="robots" content="follow,NOINDEX"><base href="../root/">
+            <link rel="Canonical" href="./home#top">
+            <link rel="alternate" hreflang="fr-CA" href="/fr">
+            <link rel="alternate StyleSheet" href="//example.org/site.css">
+            <script src="app.js"></script></head>
+            <body><h1 id="top">A <em>&amp;</em> B</h1><a name="old"></a>
+            <a href="next#one"><img alt="Next" src="arrow.png"></a>
+            <a href="#top">Up</a><img srcset="small.jpg 1x, large.jpg 2x">
+            <svg><title>Icon</title></svg></body>"##,
+            "",
+        );
+        assert_eq!(p.title, "A & B");
+        assert_eq!(p.description, "Two words");
+        assert_eq!(p.h1, p.title);
+        assert!(p.noindex);
+        assert_eq!(
+            p.canonical.unwrap().as_str(),
+            "https://example.org/root/home#top"
+        );
+        assert_eq!(p.hreflang["fr-ca"].as_str(), "https://example.org/fr");
+        assert!(p.ids.contains("top") && p.ids.contains("old"));
+        assert_eq!(
+            p.links.iter().map(|l| l.kind.as_str()).collect::<Vec<_>>(),
+            [
+                "canonical",
+                "hreflang",
+                "stylesheet",
+                "script",
+                "a",
+                "image",
+                "a",
+                "image",
+                "image"
+            ]
+        );
+        assert_eq!(p.links[4].text, "Next");
+        assert_eq!(p.links[4].url.as_str(), "https://example.org/root/next#one");
+        assert_eq!(p.links[6].url.as_str(), "https://example.org/root/#top");
+        assert_eq!(p.links[8].url.path(), "/root/large.jpg");
+    }
+
+    #[test]
+    fn ignores_inert_markup_and_normalizes_body_text() {
+        let (p, rules) = run(
+            r#"<template><base href="/wrong/"><meta name="robots" content="none">
+            <a href="bad" id="bad">Hidden</a><h1>Wrong</h1></template>
+            <div hidden><h1>Hidden</h1><input></div>
+            <h1>Hel<em>lo</em></h1><p>two<br>three</p><script>more</script>
+            <style>p {color:red}</style><a href="next">four</a>"#,
+            "",
+        );
+        assert!(!p.noindex);
+        assert!(!p.ids.contains("bad"));
+        assert_eq!(p.links.len(), 1);
+        assert_eq!(p.links[0].url.path(), "/dir/next");
+        assert_eq!(p.h1, "Hello");
+        assert_eq!(p.words, 4);
+        assert!(
+            !rules
+                .iter()
+                .any(|r| r == "accessibility.unlabeled-control" || r == "h1.multiple")
+        );
+        assert_ne!(p.content_hash, 0);
+        assert_eq!(
+            p.content_hash,
+            run("Hello  two three four", "").0.content_hash
+        );
+        assert_ne!(
+            p.content_hash,
+            run("Hello two three five", "").0.content_hash
+        );
+    }
+
+    #[test]
+    fn applies_inclusive_thresholds_in_unicode_characters_and_words() {
+        let html = format!(
+            "<title>{}</title><meta name=description content='{}'><main><h1>{}</h1><h2>Examples</h2></main>",
+            "é".repeat(60),
+            "d".repeat(70),
+            "a".repeat(70)
+        );
+        let (_, rules) = run(&html, "");
+        assert!(!rules.iter().any(|r| r.contains("too-")));
+        let (_, rules) = run(
+            &html,
+            r#"
+            ["title.too-long"]
+            max=59
+            ["description.too-short"]
+            min=71
+            ["h1.too-long"]
+            max=69
+            ["content.thin"]
+            min=2
+        "#,
+        );
+        for rule in ["title.too-long", "description.too-short", "h1.too-long"] {
+            assert!(rules.iter().any(|r| r == rule));
+        }
+        assert!(!rules.iter().any(|r| r == "content.thin"));
+    }
+
+    #[test]
+    fn checks_default_cutoffs_and_first_headings() {
+        for (tag, rule, limit, below) in [
+            ("title", "title.too-short", 30, true),
+            ("title", "title.too-long", 60, false),
+            ("meta", "description.too-short", 70, true),
+            ("meta", "description.too-long", 155, false),
+            ("h1", "h1.too-long", 70, false),
+            ("h2", "h2.too-long", 70, false),
+            ("p", "content.thin", 200, true),
+        ] {
+            for count in [limit - 1, limit, limit + 1] {
+                let html = match tag {
+                    "meta" => format!("<meta name=description content='{}'>", "é".repeat(count)),
+                    "p" => format!("<p>{}</p>", "word ".repeat(count)),
+                    _ => format!("<{tag}>{}</{tag}>", "é".repeat(count)),
+                };
+                let fires = if below { count < limit } else { count > limit };
+                assert_eq!(
+                    run(&html, "").1.iter().any(|r| r == rule),
+                    fires,
+                    "{rule} at {count}"
+                );
+                let key = if below { "min" } else { "max" };
+                let settings = format!("[\"{rule}\"]\n{key}={count}");
+                assert!(!run(&html, &settings).1.iter().any(|r| r == rule));
+            }
+        }
+    }
+
+    #[test]
+    fn image_only_links_require_a_name() {
+        let (page, rules) = run(
+            r#"<a href="/one"><img src="/one.png"></a>
+            <a href="/two"><img src="/two.png" alt="Two"></a>"#,
+            "",
+        );
+        assert_eq!(page.links[0].text, "");
+        assert_eq!(page.links[2].text, "Two");
+        assert_eq!(
+            rules.iter().filter(|r| *r == "link.empty-anchor").count(),
+            1
+        );
+        assert_eq!(
+            rules.iter().filter(|r| *r == "image.missing-alt").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn distinguishes_accessible_names_from_control_values() {
+        let (p, rules) = run(
+            r#"<input id="field"><label for="field">Query</label>
+            <label><select><option>One</option></select></label>
+            <label><textarea>Value</textarea></label><input type="hidden">
+            <button><span aria-hidden="true">×</span></button>
+            <button aria-label="Close"></button>
+            <a href="/" aria-labelledby="later"></a><span id="later">Home</span>"#,
+            "",
+        );
+        assert_eq!(p.links[0].text, "Home");
+        assert_eq!(
+            rules
+                .iter()
+                .filter(|r| *r == "accessibility.unlabeled-control")
+                .count(),
+            2
+        );
+        assert_eq!(
+            rules
+                .iter()
+                .filter(|r| *r == "accessibility.empty-button")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn reports_on_page_quality_without_assigning_severities() {
+        let (_, rules) = run(
+            r#"<html lang="en-x"><title></title><title>Another</title>
+            <meta name=description><meta name=description content=other>
+            <meta name=viewport content="width=device-width, user-scalable=no">
+            <h1 id="same">Title</h1><h3></h3><h1 id="same">Title</h1>
+            <a href="javascript:void(0)">Click here</a><a href=""></a>
+            <a href="/next" rel="NOFOLLOW">Next</a>
+            <img src="one"><img src="two" alt=""><img alt="picture.png">
+            <iframe src="/frame"></iframe><p>Lorem ipsum</p>"#,
+            "",
+        );
+        for rule in [
+            "title.missing",
+            "title.multiple",
+            "description.missing",
+            "description.multiple",
+            "heading.empty",
+            "heading.skipped-level",
+            "heading.repeated",
+            "h1.multiple",
+            "h2.missing",
+            "link.javascript",
+            "link.empty-href",
+            "link.empty-anchor",
+            "link.generic-anchor",
+            "link.internal-nofollow",
+            "image.missing-alt",
+            "image.empty-alt",
+            "image.generic-alt",
+            "lang.invalid",
+            "content.placeholder",
+            "accessibility.duplicate-id",
+            "accessibility.zoom-disabled",
+            "accessibility.iframe-title",
+        ] {
+            assert!(rules.iter().any(|r| r == rule), "{rule}");
+        }
+    }
+}

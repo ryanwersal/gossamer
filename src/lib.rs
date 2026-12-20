@@ -83,6 +83,7 @@ pub mod http;
 pub mod links;
 pub mod local;
 pub mod meta;
+pub mod page;
 pub mod render;
 pub mod report;
 pub mod snapshot;
