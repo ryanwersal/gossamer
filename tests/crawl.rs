@@ -1,0 +1,98 @@
+use gossamer::{
+    config::Config,
+    engine::{self, Audit},
+};
+use std::time::Duration;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
+};
+use url::Url;
+
+async fn crawl(replies: &[&str]) -> anyhow::Result<Audit> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (mut options, auth, _, policy) = Config::default().compile(&engine::rules()).unwrap();
+    options.probe_llms = false;
+    options.requests_per_second = 1000;
+    options.max_bytes = 32;
+    options.retries = 1;
+    let mut expected = replies.iter();
+    let server = async {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut request).await.unwrap(), 0);
+            }
+            let path = request.split_whitespace().nth(1).unwrap();
+            let reply: &str = match path {
+                "/robots.txt" | "/sitemap.xml" => "404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                "/" => expected.next().expect("unexpected root request"),
+                _ => panic!("unexpected request {path}"),
+            };
+            let reply = reply.replacen("\r\n", "\r\nConnection: close\r\n", 1);
+            stream
+                .write_all(format!("HTTP/1.1 {reply}").as_bytes())
+                .await
+                .unwrap();
+        }
+    };
+    let result = tokio::select! {
+        result = engine::crawl(root, &options, &auth, policy.into(), None) => result,
+        _ = server => unreachable!(),
+        _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("crawl timed out"),
+    };
+    assert_eq!(expected.len(), 0, "missing requests");
+    result
+}
+
+#[tokio::test]
+async fn root_access_denial_stops_without_retrying() {
+    for status in [401, 403] {
+        let reply = format!("{status} Denied\r\nContent-Length: 0\r\n\r\n");
+        let error = crawl(&[&reply]).await.err().expect("crawl must fail");
+        let expected = format!("access denied at crawl root (HTTP {status})");
+        assert!(error.to_string().contains(&expected), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn retries_busy_root_and_limits_the_cumulative_streamed_body() {
+    let busy = "503 Busy\r\nRetry-After: 0\r\nContent-Length: 0\r\n\r\n";
+    let chunks = concat!(
+        "200 OK\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "10\r\n0123456789abcdef\r\n10\r\n0123456789abcdef\r\n"
+    );
+    let exact = format!("{chunks}0\r\n\r\n");
+    let audit = crawl(&[busy, &exact]).await.unwrap();
+    let response = &audit.site.responses[&audit.root];
+    assert_eq!(response.bytes, 32);
+    assert!(response.page.is_some());
+    assert!(!audit.findings.iter().any(|f| f.rule == "http.incomplete"));
+
+    let oversized = format!("{chunks}1\r\nx\r\n0\r\n\r\n");
+    let audit = crawl(&[&oversized]).await.unwrap();
+    let response = &audit.site.responses[&audit.root];
+    assert_eq!(response.status, 200);
+    assert_eq!(response.error.as_deref(), Some("response exceeds 32 bytes"));
+    assert!(response.page.is_none());
+    assert!(audit.findings.iter().any(|f| f.rule == "http.incomplete"));
+}
+
+#[tokio::test]
+async fn redirect_to_another_port_stays_outside_the_crawl() {
+    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let location = format!("http://{}/other", other.local_addr().unwrap());
+    let reply = format!("302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
+    let replies = [reply.as_str()];
+    let audit = tokio::select! {
+        result = crawl(&replies) => result.unwrap(),
+        _ = other.accept() => panic!("followed redirect across origins"),
+    };
+    assert_eq!(audit.site.responses.len(), 1);
+    let response = &audit.site.responses[&audit.root];
+    assert_eq!(response.status, 302);
+    assert_eq!(response.location, Some(Url::parse(&location).unwrap()));
+}
