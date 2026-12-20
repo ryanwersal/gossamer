@@ -227,7 +227,7 @@ pub const RULES: &[Rule] = &[
         "Canonical target differs from the page URL",
     ),
     Rule::new(
-        "canonical.noindex",
+        "canonical.source-noindex",
         "warn",
         "Non-self canonical accompanies a general noindex directive",
     ),
@@ -258,7 +258,7 @@ pub const RULES: &[Rule] = &[
         "Language tag points to different URLs",
     ),
     Rule::new(
-        "hreflang.missing-self",
+        "hreflang.missing-self-tag",
         "warn",
         "Alternate set lacks a self-reference",
     ),
@@ -278,7 +278,7 @@ pub const RULES: &[Rule] = &[
         "Language link lacks alternate relation",
     ),
     Rule::new(
-        "hreflang.noindex",
+        "hreflang.source-noindex",
         "warn",
         "Language alternates accompany a general noindex directive",
     ),
@@ -646,17 +646,17 @@ impl Links {
             a.report("canonical.conflict", "Distinct canonical URLs");
         }
         if noindex && self.canonicals.iter().any(|u| u != a.url) {
-            a.report("canonical.noindex", "noindex");
+            a.report("canonical.source-noindex", "noindex");
         }
         if self.has_languages {
             if !self.has_self {
-                a.report("hreflang.missing-self", "No matching URL");
+                a.report("hreflang.missing-self-tag", "No matching URL");
             }
             if !self.languages.contains_key("x-default") {
                 a.report("hreflang.missing-default", "x-default");
             }
             if noindex {
-                a.report("hreflang.noindex", "noindex");
+                a.report("hreflang.source-noindex", "noindex");
             }
         }
     }
@@ -1358,7 +1358,7 @@ mod tests {
         );
         assert!(!results.iter().any(|f| f.rule.starts_with("social.")
             || f.rule.starts_with("hreflang.")
-            || f.rule == "canonical.noindex"
+            || f.rule == "canonical.source-noindex"
             || f.rule == "security.csp"));
     }
 
@@ -1384,18 +1384,19 @@ mod tests {
         for id in [
             "canonical.multiple",
             "canonical.conflict",
-            "canonical.noindex",
+            "canonical.source-noindex",
             "robots.conflict",
             "robots.invalid",
             "hreflang.conflict",
             "hreflang.invalid-code",
             "hreflang.invalid-url",
-            "hreflang.noindex",
+            "hreflang.source-noindex",
         ] {
             assert!(has(&results, id), "{id}");
         }
         assert!(
-            !has(&results, "social.canonical-mismatch") && !has(&results, "hreflang.missing-self")
+            !has(&results, "social.canonical-mismatch")
+                && !has(&results, "hreflang.missing-self-tag")
         );
         assert!(
             results
