@@ -139,6 +139,14 @@ impl Scope {
         let mut seen = BTreeSet::new();
         let mut pages = BTreeSet::new();
         while let Some(map) = maps.pop_front() {
+            if !safe(&map) {
+                issues.push(Finding::new(
+                    &self.root,
+                    "sitemap.invalid",
+                    "unsupported sitemap URL or embedded credentials",
+                ));
+                continue;
+            }
             let map = self.map(&map);
             if !safe(&map) || map.origin() != self.root.origin() {
                 issues.push(Finding::new(
@@ -172,6 +180,14 @@ impl Scope {
             match locations(&file.body) {
                 Ok((index, urls)) => {
                     for url in urls {
+                        if !safe(&url) {
+                            issues.push(Finding::new(
+                                &map,
+                                "sitemap.invalid",
+                                "unsupported URL or embedded credentials",
+                            ));
+                            continue;
+                        }
                         let u = self.map(&url);
                         if !safe(&u) || u.origin() != self.root.origin() {
                             issues.push(Finding::new(&map, "sitemap.external", url));

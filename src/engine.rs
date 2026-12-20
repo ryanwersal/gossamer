@@ -1,0 +1,397 @@
+use crate::{
+    config::Policy,
+    discovery::{Scope, patterns},
+    http::{Auth, Crawl, Download, Http, is_html},
+    snapshot::Snapshot,
+    *,
+};
+use anyhow::{Result, ensure};
+use futures::{StreamExt, stream::FuturesUnordered};
+use std::{
+    collections::{HashSet, VecDeque},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+use tokio::sync::Semaphore;
+
+pub const RULES: &[Rule] = &[
+    Rule::new(
+        "http.failure",
+        "error",
+        "Request failed or exceeded a limit",
+    ),
+    Rule::new("http.error", "error", "HTTP error response"),
+    Rule::new("http.redirect", "info", "URL returns a redirect"),
+    Rule::new(
+        "sitemap.non-html",
+        "info",
+        "Sitemap contains a non-HTML resource",
+    ),
+    Rule::new(
+        "crawl.limit",
+        "warn",
+        "The URL budget prevented complete coverage",
+    ),
+    Rule::new(
+        "render.failed",
+        "warn",
+        "Could not render a JavaScript candidate",
+    ),
+    Rule::new("render.limit", "info", "JavaScript budget exhausted"),
+    Rule::new(
+        "render.changed",
+        "warn",
+        "JavaScript changes search-visible content",
+    ),
+];
+
+pub fn rules() -> Vec<Rule> {
+    [
+        RULES,
+        page::RULES,
+        meta::RULES,
+        graph::RULES,
+        links::RULES,
+        local::RULES,
+        discovery::RULES,
+        snippet::RULES,
+    ]
+    .concat()
+}
+
+pub struct Audit {
+    pub root: Url,
+    pub site: Site,
+    pub findings: Vec<Finding>,
+    pub rendered: usize,
+    sources: Vec<(String, Url)>,
+}
+struct Analysis {
+    response: Response,
+    issues: Vec<Finding>,
+    links: Vec<Link>,
+}
+
+fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis {
+    let mut response = file.response.clone();
+    let mut issues = vec![];
+    let mut links = vec![];
+    let status = response.status;
+    if let Some(e) = &response.error {
+        issues.push(Finding::new(url, "http.failure", e))
+    } else if status >= 400 {
+        issues.push(Finding::new(url, "http.error", status))
+    } else if (300..400).contains(&status) {
+        issues.push(Finding::new(
+            url,
+            "http.redirect",
+            format!(
+                "{status} {}",
+                response
+                    .headers
+                    .get("location")
+                    .map(String::as_str)
+                    .unwrap_or("")
+            ),
+        ))
+    }
+    let html = ((200..300).contains(&status) && response.error.is_none() && is_html(&response))
+        .then(|| scraper::Html::parse_document(body));
+    issues.extend(meta::analyze(
+        url,
+        &response,
+        html.as_ref(),
+        &policy.options,
+    ));
+    if let Some(html) = html {
+        let (mut page, mut findings) = page::analyze(url, &html, &policy.options);
+        page.links.extend(css::extract(url, &html));
+        page.noindex |= response.headers.get("x-robots-tag").is_some_and(|s| {
+            s.split([',', ' '])
+                .any(|s| s.eq_ignore_ascii_case("noindex") || s.eq_ignore_ascii_case("none"))
+        });
+        issues.append(&mut findings);
+        issues.extend(snippet::analyze(url, &page, &policy.options));
+        policy.check(url, &html, &mut issues);
+        response.page = Some(page);
+    } else if response
+        .headers
+        .get("content-type")
+        .is_some_and(|s| s.starts_with("text/css"))
+    {
+        links = css::stylesheet(url, body);
+    }
+    Analysis {
+        response,
+        issues,
+        links,
+    }
+}
+
+impl Analysis {
+    fn rendered(&mut self, url: &Url, other: Self) {
+        if let (Some(raw), Some(dom)) = (&self.response.page, &other.response.page) {
+            let mut changes = vec![];
+            for (name, changed) in [
+                ("title", raw.title != dom.title),
+                ("description", raw.description != dom.description),
+                ("canonical", raw.canonical != dom.canonical),
+                ("noindex", raw.noindex != dom.noindex),
+                ("body", raw.content_hash != dom.content_hash),
+                (
+                    "links",
+                    raw.links
+                        .iter()
+                        .map(|l| &l.url)
+                        .ne(dom.links.iter().map(|l| &l.url)),
+                ),
+            ] {
+                if changed {
+                    changes.push(name)
+                }
+            }
+            if !changes.is_empty() {
+                self.issues
+                    .push(Finding::new(url, "render.changed", changes.join(", ")));
+            }
+        }
+        self.issues.extend(other.issues);
+        if other.response.page.is_some() {
+            self.response.page = other.response.page;
+        }
+    }
+}
+
+impl Audit {
+    fn record(&mut self, url: Url, mut a: Analysis, scope: &Scope, c: &Crawl) -> Vec<Url> {
+        let mut targets = vec![];
+        if let Some(next) = a.response.location.as_mut() {
+            *next = scope.map(next);
+            targets.push(next.clone())
+        }
+        if a.response.page.is_none()
+            && self.site.sitemap.contains(&url)
+            && a.response.status == 200
+            && a.response.error.is_none()
+        {
+            self.findings.push(Finding::new(
+                &url,
+                "sitemap.non-html",
+                a.response
+                    .headers
+                    .get("content-type")
+                    .cloned()
+                    .unwrap_or_default(),
+            ));
+        }
+        if let Some(p) = &mut a.response.page {
+            if let Some(url) = p.canonical.as_mut() {
+                *url = scope.map(url)
+            }
+            for u in p.hreflang.values_mut() {
+                *u = scope.map(u)
+            }
+        }
+        let mut seen = HashSet::new();
+        for link in a
+            .links
+            .iter_mut()
+            .chain(a.response.page.iter_mut().flat_map(|p| p.links.iter_mut()))
+        {
+            if link.kind == "form" || !http::safe(&link.url) {
+                continue;
+            }
+            if !c.assets
+                && !matches!(
+                    link.kind.as_str(),
+                    "a" | "canonical" | "hreflang" | "next" | "prev"
+                )
+            {
+                continue;
+            }
+            link.url = scope.map(&link.url);
+            if !seen.insert(link.url.clone()) {
+                continue;
+            }
+            let mut key = link.url.clone();
+            key.set_fragment(None);
+            if key.origin() == self.root.origin() {
+                targets.push(key)
+            }
+            self.sources.push((url.to_string(), link.url.clone()));
+        }
+        self.findings.append(&mut a.issues);
+        self.site.responses.insert(url, a.response);
+        targets
+    }
+
+    pub fn replay(path: &Path, c: &Crawl, policy: &Policy) -> Result<Self> {
+        let db = Snapshot::open(path)?;
+        let (root, sitemap, mut findings) = db.metadata()?;
+        let (origin, runtime) = db.capture()?;
+        findings.extend(runtime);
+        let mut capture = c.clone();
+        capture.production_origin = origin;
+        let scope = Scope::new(&root, &capture)?;
+        let mut audit = Audit {
+            root,
+            site: Site {
+                sitemap,
+                ..Default::default()
+            },
+            findings,
+            rendered: 0,
+            sources: vec![],
+        };
+        db.visit(|url, file, rendered| {
+            let mut result = analyze(&url, &file, &file.body, policy);
+            if let Some(dom) = rendered {
+                audit.rendered += 1;
+                result.rendered(&url, analyze(&url, &file, &dom, policy));
+            }
+            audit.record(url, result, &scope, c);
+        })?;
+        Ok(audit)
+    }
+
+    pub async fn finish(&mut self, policy: &Policy, links: &links::Config) -> Result<()> {
+        self.findings
+            .extend(graph::analyze(&self.root, &self.site, &policy.options));
+        let sources = std::mem::take(&mut self.sources);
+        self.findings
+            .extend(links::check_crawl(sources, &self.site, links, &self.root).await?);
+        policy.apply(&mut self.findings);
+        Ok(())
+    }
+}
+
+pub async fn crawl(
+    mut root: Url,
+    c: &Crawl,
+    auth: &Auth,
+    policy: Arc<Policy>,
+    snapshot: Option<&Path>,
+) -> Result<Audit> {
+    root.set_fragment(None);
+    let http = Http::new(&root, c, auth)?;
+    let mut scope = Scope::new(&root, c)?;
+    let paths = patterns(&c.render_paths)?;
+    ensure!(
+        matches!(c.render.as_str(), "off" | "auto" | "always") && c.render_concurrency > 0,
+        "invalid render mode or concurrency"
+    );
+    let mut findings = vec![];
+    let sitemap = scope.discover(&http, c, &mut findings).await?;
+    let db = snapshot
+        .map(|p| Snapshot::create(p, &root, &sitemap, &findings))
+        .transpose()?;
+    let mut todo = VecDeque::from([root.clone()]);
+    todo.extend(sitemap.iter().cloned());
+    let mut audit = Audit {
+        root: root.clone(),
+        site: Site {
+            sitemap,
+            ..Default::default()
+        },
+        findings,
+        rendered: 0,
+        sources: vec![],
+    };
+    let mut seen = HashSet::new();
+    let permits = Semaphore::new(c.render_concurrency);
+    let renders = AtomicUsize::new(0);
+    let mut inflight = FuturesUnordered::new();
+    let worker = |url: Url| {
+        let policy = policy.clone();
+        let (http, paths, permits, renders) = (&http, &paths, &permits, &renders);
+        async move {
+            let file = http.fetch(&url, false).await;
+            let (url, file, policy, mut result) = tokio::task::spawn_blocking(move || {
+                let result = analyze(&url, &file, &file.body, &policy);
+                (url, file, policy, result)
+            })
+            .await?;
+            let mut rendered = None;
+            if c.render != "off"
+                && result.response.page.as_ref().is_some_and(|p| {
+                    c.render == "always"
+                        || paths.is_match(url.path())
+                        || render::candidate(p, &file.body)
+                })
+            {
+                if renders.fetch_add(1, Ordering::Relaxed) < c.render_limit {
+                    let _permit = permits.acquire().await?;
+                    let auth = http.auth.as_ref().map(|(u, p)| (u.as_str(), p.as_str()));
+                    match render::render(&url, auth, c.render_timeout_secs).await {
+                        Ok(dom) => {
+                            result.rendered(&url, analyze(&url, &file, &dom, &policy));
+                            rendered = Some(dom)
+                        }
+                        Err(e) => result.issues.push(Finding::new(&url, "render.failed", e)),
+                    }
+                } else {
+                    result
+                        .issues
+                        .push(Finding::new(&url, "render.limit", c.render_limit))
+                }
+            }
+            Ok::<_, anyhow::Error>((url, file, result, rendered))
+        }
+    };
+    let mut admitted = 0;
+    let mut capped = false;
+    loop {
+        while inflight.len() < c.concurrency
+            && let Some(mut url) = todo.pop_front()
+        {
+            url.set_fragment(None);
+            if !scope.matches(&url) || !seen.insert(url.clone()) {
+                continue;
+            }
+            if !scope.allowed(&url) {
+                audit
+                    .findings
+                    .push(Finding::new(url, "robots.blocked", "robots.txt"));
+                continue;
+            }
+            if admitted == c.max_urls {
+                audit
+                    .findings
+                    .push(Finding::new(&root, "crawl.limit", c.max_urls));
+                capped = true;
+                todo.clear();
+                break;
+            }
+            admitted += 1;
+            inflight.push(worker(url));
+        }
+        let Some(next) = inflight.next().await else {
+            break;
+        };
+        let (url, file, result, rendered) = next?;
+        if url == root && matches!(result.response.status, 401 | 403) {
+            anyhow::bail!(
+                "access denied at crawl root (HTTP {})",
+                result.response.status
+            )
+        }
+        if let Some(db) = &db {
+            db.save(&url, &file, rendered.as_deref())?
+        }
+        audit.rendered += usize::from(rendered.is_some());
+        let urls = audit.record(url, result, &scope, c);
+        if !capped {
+            todo.extend(urls.into_iter().filter(|u| !seen.contains(u)));
+        }
+        if audit.site.responses.len().is_multiple_of(500) {
+            eprintln!("{} URLs checked", audit.site.responses.len());
+        }
+    }
+    if let Some(db) = db {
+        db.finish(c.production_origin.as_ref(), &audit.findings)?
+    }
+    Ok(audit)
+}

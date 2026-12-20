@@ -39,7 +39,26 @@ impl Snapshot {
             ])?;
         Ok(())
     }
-    pub fn finish(self) -> Result<()> {
+    pub fn finish(self, production: Option<&Url>, issues: &[Finding]) -> Result<()> {
+        let runtime: Vec<_> = issues
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f.rule.as_str(),
+                    "robots.blocked" | "crawl.limit" | "render.failed" | "render.limit"
+                )
+            })
+            .collect();
+        self.0.execute_batch(
+            "CREATE TABLE IF NOT EXISTS capture(origin TEXT, runtime TEXT); DELETE FROM capture;",
+        )?;
+        self.0.execute(
+            "INSERT INTO capture VALUES(?,?)",
+            params![
+                production.map(Url::as_str),
+                serde_json::to_string(&runtime)?
+            ],
+        )?;
         self.0.execute_batch("COMMIT")?;
         Ok(())
     }
@@ -48,6 +67,17 @@ impl Snapshot {
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?))
+    }
+    pub fn capture(&self) -> Result<(Option<Url>, Vec<Finding>)> {
+        let (origin, runtime): (Option<String>, String) =
+            self.0
+                .query_row("SELECT origin,runtime FROM capture", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+        Ok((
+            origin.map(|s| Url::parse(&s)).transpose()?,
+            serde_json::from_str(&runtime)?,
+        ))
     }
     pub fn metadata(&self) -> Result<(Url, BTreeSet<Url>, Vec<Finding>)> {
         let (root, urls, issues): (String, String, String) =

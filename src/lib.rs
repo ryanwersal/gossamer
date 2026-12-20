@@ -80,6 +80,7 @@ pub type Options = BTreeMap<String, toml::Table>;
 pub mod config;
 pub mod css;
 pub mod discovery;
+pub mod engine;
 pub mod graph;
 pub mod http;
 pub mod links;

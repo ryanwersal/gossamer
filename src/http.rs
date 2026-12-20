@@ -185,6 +185,9 @@ impl Http {
                     continue;
                 }
                 if let Ok(v) = v.to_str() {
+                    if k.as_str() == "location" && !url.join(v).is_ok_and(|u| safe(&u)) {
+                        continue;
+                    }
                     response
                         .headers
                         .entry(k.to_string())
@@ -203,7 +206,14 @@ impl Http {
                     .filter(safe);
             }
             response.bytes = r.content_length().unwrap_or_default() as usize;
-            if !r.status().is_success() || (!document && !is_html(&response)) {
+            if !r.status().is_success()
+                || (!document
+                    && !is_html(&response)
+                    && !response
+                        .headers
+                        .get("content-type")
+                        .is_some_and(|s| s.starts_with("text/css")))
+            {
                 return Ok(String::new());
             }
             let mut body = Vec::new();
