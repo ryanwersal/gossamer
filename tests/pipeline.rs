@@ -230,6 +230,25 @@ fn aeo_cli_combines_access_markdown_and_observed_citations() {
         assert!(issues.iter().any(|f| f.rule == id), "{id} {issues:?}");
     }
     assert!(!issues.iter().any(|f| f.rule == "h1.missing"));
+
+    std::fs::write(
+        dir.path().join("gossamer.toml"),
+        r#"[plugins]
+aeo = false
+[rules]
+"aeo.access" = "error"
+"#,
+    )
+    .unwrap();
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_gossamer"))
+        .current_dir(dir.path())
+        .args(["lint", "site.db", "--format", "json"])
+        .output()
+        .unwrap();
+    let issues: Vec<gossamer::Finding> = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(!gossamer::aeo::rules().any(|rule| issues.iter().any(|f| f.rule == rule.id)));
+    assert!(issues.iter().any(|f| f.rule == "h1.missing"));
+    assert!(issues.iter().any(|f| f.rule == "http.error"));
 }
 
 #[tokio::test]

@@ -14,6 +14,7 @@ use url::Url;
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub crawl: Crawl,
+    plugins: Plugins,
     pub auth: Auth,
     pub links: links::Config,
     rules: toml::Table,
@@ -35,7 +36,14 @@ struct Custom {
     min_count: Option<usize>,
     max_count: Option<usize>,
 }
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Plugins {
+    aeo: Option<bool>,
+}
+
 pub struct Policy {
+    pub aeo: bool,
     pub options: Options,
     levels: BTreeMap<String, String>,
     overrides: Vec<(globset::GlobSet, BTreeMap<String, String>)>,
@@ -181,6 +189,7 @@ impl Config {
             self.auth,
             self.links,
             Policy {
+                aeo: self.plugins.aeo.unwrap_or(true),
                 levels,
                 options,
                 overrides,

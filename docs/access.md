@@ -1,6 +1,6 @@
 # Page-level AI access
 
-Run `access::analyze` once per origin with its robots.txt body and crawl results. Only successful fetches with a parsed page on that origin participate. An empty policy implies default allow. A missing fetch cannot be distinguished from an empty policy by this API.
+The AEO plugin checks the robots.txt policy against the pages in the crawl. Only successful fetches with a parsed page on that origin participate. An empty policy implies default allow. Check `robots.unavailable` before relying on the result.
 
 ## Expectations
 

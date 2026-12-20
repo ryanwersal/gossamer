@@ -1,6 +1,6 @@
 # Site-level AI visibility
 
-Call `geo::analyze` with the site root, robots.txt text and optional llms.txt text. The caller fetches both files and assigns severity.
+Run `gossamer crawl --aeo` to check the site root, robots.txt and llms.txt. Offline lint uses the files captured in the snapshot.
 
 `geo.bot-blocked` reports each denied agent and URL using the robots.txt matcher. It checks the supplied root and, if available, the origin’s `/llms.txt`. An empty robots policy imposes no restrictions. A block can be intentional, so the default severity is informational. These checks describe policy for the sampled URLs only. They cannot establish actual crawler traffic, indexing or inclusion in generated answers.
 

@@ -5,16 +5,14 @@ and [Markdown for Agents](https://developers.cloudflare.com/fundamentals/referen
 describe serving readable Markdown to agents. These checks assess the body supplied
 by the crawler. They do not measure search ranking or verify content negotiation.
 
-Use `markdown::links(url, body)` for HTTP(S) links and images, including
+The AEO plugin discovers HTTP(S) links and images in Markdown, including
 references, autolinks and embedded anchors. Each link has kind `markdown`.
 Code examples are excluded. Fragments survive for the link checker.
 The [llms.txt proposal](https://llmstxt.org/) allows nested indexes and an
 optional introductory `Base URL:` paragraph. Relative destinations use that
 directory when present and otherwise resolve against the document URL.
 
-Run `markdown::analyze(url, body, site, options, production)` after crawling.
-These local diagnostics use recorded responses and have no additional settings.
-The caller assigns severity.
+These checks use recorded responses. Configure their severity under `[rules]`.
 
 | Rule | Interpretation |
 | --- | --- |

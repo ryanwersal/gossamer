@@ -85,6 +85,7 @@ impl Basic {
     }
 }
 pub struct Http {
+    read_markdown: bool,
     client: Client,
     root: Url,
     auth: Option<(String, String)>,
@@ -106,7 +107,7 @@ pub fn safe(url: &Url) -> bool {
 }
 
 impl Http {
-    pub fn new(root: &Url, c: &Crawl, auth: &Auth) -> Result<Self> {
+    pub fn new(root: &Url, c: &Crawl, auth: &Auth, read_markdown: bool) -> Result<Self> {
         ensure!(safe(root), "expected an HTTP(S) URL without credentials");
         ensure!(
             c.requests_per_second > 0
@@ -129,6 +130,7 @@ impl Http {
             .pool_max_idle_per_host(c.concurrency)
             .build()?;
         Ok(Self {
+            read_markdown,
             client,
             root: root.clone(),
             auth: auth.basic.as_ref().map(Basic::read).transpose()?,
@@ -220,7 +222,8 @@ impl Http {
                 || (!document
                     && !is_html(&response)
                     && !response.headers.get("content-type").is_some_and(|s| {
-                        s.starts_with("text/css") || s.starts_with("text/markdown")
+                        s.starts_with("text/css")
+                            || (self.read_markdown && s.starts_with("text/markdown"))
                     }))
             {
                 return Ok(Vec::new());
@@ -270,7 +273,7 @@ mod tests {
     async fn basic_auth_never_follows_redirects_to_other_origins() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let root = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
-        let mut http = Http::new(&root, &Crawl::default(), &Auth::default()).unwrap();
+        let mut http = Http::new(&root, &Crawl::default(), &Auth::default(), false).unwrap();
         http.auth = Some(("demo".into(), "test".into()));
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();

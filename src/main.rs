@@ -64,7 +64,10 @@ enum Command {
     /// Write a starter configuration.
     Init,
     /// List built-in checks and default severities.
-    Rules,
+    Rules {
+        #[arg(long,value_parser=["aeo"])]
+        plugin: Option<String>,
+    },
     /// Describe a built-in check.
     Explain { id: String },
 }
@@ -96,7 +99,11 @@ async fn run() -> Result<bool> {
             fs::File::create_new(path)?.write_all(include_bytes!("../gossamer.example.toml"))?;
             return Ok(false);
         }
-        Command::Rules | Command::Explain { .. } => {
+        Command::Rules { .. } | Command::Explain { .. } => {
+            let rules = match &cli.command {
+                Command::Rules { plugin: Some(_) } => gossamer::aeo::rules().collect(),
+                _ => rules,
+            };
             let mut count = 0;
             for r in &rules {
                 if let Command::Explain { id } = &cli.command
@@ -123,6 +130,10 @@ async fn run() -> Result<bool> {
         Config::default()
     };
     let (mut crawl, auth, mut probes, policy) = config.compile(&rules)?;
+    ensure!(
+        policy.aeo || (!cli.aeo && cli.citations.is_none()),
+        "the aeo plugin is disabled in this configuration"
+    );
     if cli.aeo {
         ensure!(
             matches!(
@@ -196,7 +207,7 @@ async fn run() -> Result<bool> {
                 _ => unreachable!(),
             };
             if let Some(path) = cli.citations {
-                audit.findings.extend(gossamer::citations::analyze(
+                audit.findings.extend(gossamer::aeo::citations::analyze(
                     &audit.root,
                     &audit.site,
                     &fs::read_to_string(path)?,
@@ -213,19 +224,14 @@ async fn run() -> Result<bool> {
         }
     };
     if cli.aeo {
+        let ids: std::collections::HashSet<_> =
+            gossamer::aeo::rules().map(|rule| rule.id).collect();
         findings.retain(|f| {
-            matches!(
-                f.rule.split('.').next().unwrap_or_default(),
-                "aeo"
-                    | "citation"
-                    | "geo"
-                    | "markdown"
-                    | "render"
-                    | "robots"
-                    | "crawl"
-                    | "http"
-                    | "answers"
-            )
+            ids.contains(f.rule.as_str())
+                || matches!(
+                    f.rule.split_once('.'),
+                    Some(("render" | "robots" | "crawl" | "http", _))
+                )
         });
     }
     if let Some(path) = cli.baseline {

@@ -61,13 +61,8 @@ pub const RULES: &[Rule] = &[
 pub fn rules() -> Vec<Rule> {
     [
         RULES,
-        citations::RULES,
-        access::RULES,
-        answers::RULES,
-        markdown::RULES,
         page::RULES,
         quality::RULES,
-        geo::RULES,
         meta::RULES,
         graph::RULES,
         links::RULES,
@@ -77,6 +72,7 @@ pub fn rules() -> Vec<Rule> {
     ]
     .iter()
     .flat_map(|r| r.iter().copied())
+    .chain(aeo::rules())
     .chain(checks::CHECKS.iter().map(|c| c.rule))
     .collect()
 }
@@ -98,13 +94,9 @@ struct Analysis {
 }
 
 fn markdown_body(url: &Url, file: &Download) -> bool {
-    let path = url.path();
     file.response.status == 200
         && file.response.error.is_none()
-        && (path.ends_with("/llms.txt")
-            || path.ends_with("/llms-full.txt")
-            || path.ends_with(".md")
-            || path.ends_with(".markdown")
+        && (aeo::markdown_path(url)
             || file
                 .response
                 .headers
@@ -161,7 +153,14 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
         issues.append(&mut findings);
         issues.extend(snippet::analyze(url, &page, &policy.options));
         policy.check(url, &html, &mut issues);
-        issues.extend(answers::analyze(url, &html, &response, &policy.options));
+        if policy.aeo {
+            issues.extend(aeo::answers::analyze(
+                url,
+                &html,
+                &response,
+                &policy.options,
+            ));
+        }
         issues.extend(quality::analyze(url, &html, &policy.options));
         response.page = Some(page);
     } else if response
@@ -171,8 +170,8 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
     {
         links = css::stylesheet(url, body);
     }
-    if markdown_body(url, file) {
-        links.extend(markdown::links(url, body));
+    if policy.aeo && markdown_body(url, file) {
+        links.extend(aeo::markdown::links(url, body));
     }
     checks::analyze(url, &response, &policy.options, &mut issues);
     Analysis {
@@ -326,7 +325,7 @@ impl Audit {
                 audit.rendered += 1;
                 result.rendered(&url, analyze(&url, &file, &dom, policy));
             }
-            if markdown_body(&url, &file) {
+            if policy.aeo && markdown_body(&url, &file) {
                 audit.markdown.insert(url.clone(), file.body);
             }
             audit.record(url, result, &scope, c);
@@ -337,37 +336,16 @@ impl Audit {
     pub async fn finish(&mut self, policy: &Policy, links: &links::Config) -> Result<()> {
         self.findings
             .extend(graph::analyze(&self.root, &self.site, &policy.options));
-        self.findings.extend(access::analyze(
-            &self.root,
-            &self.robots,
-            &self.site,
-            &policy.options,
-        ));
-        for (url, body) in &self.markdown {
-            self.findings.extend(markdown::analyze(
-                url,
-                body,
+        if policy.aeo {
+            self.findings.extend(aeo::analyze(
+                &self.root,
+                &self.robots,
+                &self.markdown,
                 &self.site,
                 &policy.options,
                 self.production.as_ref(),
-            ));
+            )?);
         }
-        let checked = self
-            .site
-            .responses
-            .contains_key(&self.root.join("/llms.txt")?);
-        self.findings.extend(
-            geo::analyze(
-                &self.root,
-                &self.robots,
-                self.markdown
-                    .get(&self.root.join("/llms.txt")?)
-                    .map(String::as_str),
-                &policy.options,
-            )
-            .into_iter()
-            .filter(|f| checked || f.rule != "geo.llms-missing"),
-        );
         let sources = std::mem::take(&mut self.sources);
         self.findings
             .extend(links::check_crawl(sources, &self.site, links, &self.root).await?);
@@ -384,7 +362,7 @@ pub async fn crawl(
     snapshot: Option<&Path>,
 ) -> Result<Audit> {
     root.set_fragment(None);
-    let http = Http::new(&root, c, auth)?;
+    let http = Http::new(&root, c, auth, policy.aeo)?;
     let mut scope = Scope::new(&root, c)?;
     let paths = patterns(&c.render_paths)?;
     ensure!(
@@ -401,7 +379,12 @@ pub async fn crawl(
         todo.push_back(scope.map(&root.join(seed)?));
     }
     let llms = root.join("/llms.txt")?;
-    if c.probe_llms && !sitemap.contains(&llms) && scope.matches(&llms) && scope.allowed(&llms) {
+    if policy.aeo
+        && c.probe_llms
+        && !sitemap.contains(&llms)
+        && scope.matches(&llms)
+        && scope.allowed(&llms)
+    {
         todo.push_back(llms.clone());
     }
     todo.extend(sitemap.iter().cloned());
@@ -431,12 +414,7 @@ pub async fn crawl(
         let (http, paths, permits, renders, scope) = (&http, &paths, &permits, &renders, &scope);
         async move {
             let file = http
-                .fetch(
-                    &url,
-                    ["/llms.txt", "/llms-full.txt", ".md", ".markdown"]
-                        .iter()
-                        .any(|s| url.path().ends_with(s)),
-                )
+                .fetch(&url, policy.aeo && aeo::markdown_path(&url))
                 .await;
             let (url, file, policy, mut result) = tokio::task::spawn_blocking(move || {
                 let result = analyze(&url, &file, &file.body, &policy);
@@ -535,7 +513,7 @@ pub async fn crawl(
             db.save(&url, &file, rendered.as_deref())?
         }
         audit.rendered += usize::from(rendered.is_some());
-        if markdown_body(&url, &file) {
+        if policy.aeo && markdown_body(&url, &file) {
             audit.markdown.insert(url.clone(), file.body);
         }
         let urls = audit.record(url, result, &scope, c);

@@ -11,6 +11,9 @@ exclude = ["/logout", "/admin/**"]
 external = false
 fragments = true
 
+[plugins]
+aeo = true
+
 [rules]
 preset = "all"
 "title.missing" = "error"

@@ -148,11 +148,21 @@ Use `accept = [403]` on a specific host only if you intend to count that status 
 ## Answer engine optimization
 
 ```sh
+gossamer rules --plugin aeo
 gossamer crawl --aeo --snapshot .gossamer/answers.db
 gossamer lint .gossamer/answers.db --aeo --citations observations.json
 ```
 
-Ordinary crawls include answer checks. `--aeo` focuses the report and explicitly probes /llms.txt during a crawl. These checks measure published signals. Actual citations require observations.
+The built-in `aeo` plugin is enabled by default. Use `--aeo` to focus the report on answer visibility and explicitly probe `/llms.txt` during a crawl. Actual citations require observations.
+
+To disable the entire group, including Markdown discovery and citation analysis, set this in `gossamer.toml`. The switch takes precedence over individual rule settings. Ordinary SEO and link checks continue to run.
+
+```toml
+[plugins]
+aeo = false
+```
+
+With the plugin enabled, you can audit four areas.
 
 1. Set [per-agent expectations](docs/access.md) independently for search, user fetches, training and product controls. Inspect conflicts in declared content preferences.
 2. Review [snippet restrictions and answer content](docs/answers.md), including excluded passages, heading links, article shells and provenance.
