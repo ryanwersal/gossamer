@@ -218,7 +218,7 @@ async fn validate(
         let mut key = current.clone();
         key.set_fragment(None);
         let mut next = if let Some(response) = site.responses.get(&key) {
-            if response.error.is_some() {
+            if response.error.is_some() && !(200..300).contains(&response.status) {
                 return Some((BROKEN, "crawl request failed".into()));
             }
             if redirect(response.status) {

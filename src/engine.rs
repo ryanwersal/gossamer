@@ -23,6 +23,11 @@ pub const RULES: &[Rule] = &[
         "error",
         "Request failed or exceeded a limit",
     ),
+    Rule::new(
+        "http.incomplete",
+        "warn",
+        "Successful response body could not be fully inspected",
+    ),
     Rule::new("http.error", "error", "HTTP error response"),
     Rule::new("http.redirect", "info", "URL returns a redirect"),
     Rule::new(
@@ -113,7 +118,15 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
     let mut links = vec![];
     let status = response.status;
     if let Some(e) = &response.error {
-        issues.push(Finding::new(url, "http.failure", e))
+        issues.push(Finding::new(
+            url,
+            if (200..300).contains(&status) {
+                "http.incomplete"
+            } else {
+                "http.failure"
+            },
+            e,
+        ))
     } else if status >= 400 && !(status == 404 && url.path() == "/llms.txt") {
         issues.push(Finding::new(url, "http.error", status))
     } else if (300..400).contains(&status) {

@@ -229,7 +229,7 @@ fn check_index(
         let rule = match response.status {
             301 | 302 | 303 | 307 | 308 => "markdown.llms-stale",
             400..=599 => "markdown.llms-broken",
-            _ if response.error.is_some() => "markdown.llms-broken",
+            0 if response.error.is_some() => "markdown.llms-broken",
             _ => continue,
         };
         out.push(Finding::new(

@@ -231,3 +231,44 @@ fn aeo_cli_combines_access_markdown_and_observed_citations() {
     }
     assert!(!issues.iter().any(|f| f.rule == "h1.missing"));
 }
+
+#[tokio::test]
+async fn successful_oversized_document_is_unverified_instead_of_broken() {
+    use gossamer::{Response, http::Download, snapshot::Snapshot};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("site.db");
+    let root = Url::parse("https://example.org/").unwrap();
+    let snapshot = Snapshot::create(&db, &root, &Default::default(), &[]).unwrap();
+    for (path, body, error) in [
+        ("/llms.txt", "# Site\n\n## Pages\n\n- [Big](/big.md)", None),
+        (
+            "/big.md",
+            "",
+            Some("response exceeds 1024 bytes".to_owned()),
+        ),
+    ] {
+        snapshot
+            .save(
+                &root.join(path).unwrap(),
+                &Download {
+                    response: Response {
+                        status: 200,
+                        error,
+                        ..Default::default()
+                    },
+                    body: body.into(),
+                },
+                None,
+            )
+            .unwrap();
+    }
+    snapshot.finish(None, "", &[]).unwrap();
+    let (crawl, _, links, policy) = Config::default().compile(&engine::rules()).unwrap();
+    let mut audit = Audit::replay(&db, &crawl, &policy).unwrap();
+    audit.finish(&policy, &links).await.unwrap();
+    assert!(audit.findings.iter().any(|f| f.rule == "http.incomplete"));
+    assert!(!audit.findings.iter().any(|f| matches!(
+        f.rule.as_str(),
+        "links.broken" | "markdown.llms-broken" | "markdown.empty"
+    )));
+}
