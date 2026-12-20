@@ -134,3 +134,100 @@ fn page_rules_separate_image_headings_and_navigation_from_main_copy() {
             .any(|f| f.rule == "url.repeated-path")
     );
 }
+
+#[test]
+fn inherited_config_merges_rule_tables_and_rejects_cycles() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base.toml");
+    let local = dir.path().join("site.toml");
+    std::fs::write(&base, "[rules.'title.too-long']\nmax=54").unwrap();
+    std::fs::write(
+        &local,
+        "extends='base.toml'\n[rules.'title.too-long']\nseverity='error'",
+    )
+    .unwrap();
+    let (_, _, _, policy) = Config::read(&local)
+        .unwrap()
+        .compile(&engine::rules())
+        .unwrap();
+    assert_eq!(
+        policy.options["title.too-long"]["max"].as_integer(),
+        Some(54)
+    );
+    std::fs::write(base, "extends='site.toml'").unwrap();
+    assert!(Config::read(&local).is_err());
+}
+
+#[test]
+fn aeo_cli_combines_access_markdown_and_observed_citations() {
+    use gossamer::{Response, http::Download, snapshot::Snapshot};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("site.db");
+    let root = Url::parse("https://example.org/").unwrap();
+    let snapshot = Snapshot::create(&db, &root, &Default::default(), &[]).unwrap();
+    for (path, mime, body) in [
+        (
+            "/",
+            "text/html",
+            "<meta name=robots content=nosnippet><title>Page</title>",
+        ),
+        (
+            "/llms.txt",
+            "text/plain",
+            "# Example\n\n## Docs\n\n- [Broken](/old)",
+        ),
+        ("/old", "text/html", "Missing"),
+    ] {
+        snapshot
+            .save(
+                &root.join(path).unwrap(),
+                &Download {
+                    response: Response {
+                        status: if path == "/old" { 404 } else { 200 },
+                        headers: [("content-type".into(), mime.into())].into(),
+                        ..Default::default()
+                    },
+                    body: body.into(),
+                },
+                None,
+            )
+            .unwrap();
+    }
+    snapshot
+        .finish(None, "User-agent: OAI-SearchBot\nDisallow: /", &[])
+        .unwrap();
+    std::fs::write(
+        dir.path().join("answers.json"),
+        r#"[{"provider":"demo","query":"how","urls":["https://example.org/old"]}]"#,
+    )
+    .unwrap();
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_gossamer"))
+        .current_dir(dir.path())
+        .args([
+            "lint",
+            "site.db",
+            "--aeo",
+            "--citations",
+            "answers.json",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        result.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let issues: Vec<gossamer::Finding> = serde_json::from_slice(&result.stdout).unwrap();
+    for id in [
+        "aeo.access",
+        "answers.snippet-blocked",
+        "citation.broken",
+        "markdown.llms-broken",
+    ] {
+        assert!(issues.iter().any(|f| f.rule == id), "{id} {issues:?}");
+    }
+    assert!(!issues.iter().any(|f| f.rule == "h1.missing"));
+}

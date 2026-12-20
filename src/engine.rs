@@ -114,7 +114,7 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
     let status = response.status;
     if let Some(e) = &response.error {
         issues.push(Finding::new(url, "http.failure", e))
-    } else if status >= 400 {
+    } else if status >= 400 && !(status == 404 && url.path() == "/llms.txt") {
         issues.push(Finding::new(url, "http.error", status))
     } else if (300..400).contains(&status) {
         issues.push(Finding::new(
@@ -217,7 +217,9 @@ impl Audit {
         let mut targets = vec![];
         if let Some(next) = a.response.location.as_mut() {
             *next = scope.map(next);
-            targets.push(next.clone())
+            let mut key = next.clone();
+            key.set_fragment(None);
+            targets.push(key)
         }
         if a.response.page.is_none()
             && self.site.sitemap.contains(&url)
@@ -260,6 +262,7 @@ impl Audit {
                 continue;
             }
             if !c.assets
+                && link.kind != "markdown"
                 && !matches!(
                     link.kind.as_str(),
                     "a" | "canonical" | "hreflang" | "next" | "prev"
@@ -384,6 +387,10 @@ pub async fn crawl(
     for seed in &c.seeds {
         todo.push_back(scope.map(&root.join(seed)?));
     }
+    let llms = root.join("/llms.txt")?;
+    if c.probe_llms && !sitemap.contains(&llms) && scope.matches(&llms) && scope.allowed(&llms) {
+        todo.push_back(llms.clone());
+    }
     todo.extend(sitemap.iter().cloned());
     let mut audit = Audit {
         root: root.clone(),
@@ -398,7 +405,11 @@ pub async fn crawl(
         markdown: BTreeMap::new(),
         production: c.production_origin.clone(),
     };
-    let mut seen = HashSet::new();
+    let mut queued = HashSet::new();
+    todo.retain_mut(|u| {
+        u.set_fragment(None);
+        queued.insert(u.clone())
+    });
     let permits = Semaphore::new(c.render_concurrency);
     let renders = AtomicUsize::new(0);
     let mut inflight = FuturesUnordered::new();
@@ -475,10 +486,9 @@ pub async fn crawl(
     let mut capped = false;
     loop {
         while inflight.len() < c.concurrency
-            && let Some(mut url) = todo.pop_front()
+            && let Some(url) = todo.pop_front()
         {
-            url.set_fragment(None);
-            if !scope.matches(&url) || !seen.insert(url.clone()) {
+            if !scope.matches(&url) {
                 continue;
             }
             if !scope.allowed(&url) {
@@ -517,7 +527,7 @@ pub async fn crawl(
         }
         let urls = audit.record(url, result, &scope, c);
         if !capped {
-            todo.extend(urls.into_iter().filter(|u| !seen.contains(u)));
+            todo.extend(urls.into_iter().filter(|u| queued.insert(u.clone())));
         }
         if audit.site.responses.len().is_multiple_of(500) {
             eprintln!("{} URLs checked", audit.site.responses.len());

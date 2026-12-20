@@ -122,7 +122,17 @@ async fn run() -> Result<bool> {
     } else {
         Config::default()
     };
-    let (crawl, auth, mut probes, policy) = config.compile(&rules)?;
+    let (mut crawl, auth, mut probes, policy) = config.compile(&rules)?;
+    if cli.aeo {
+        ensure!(
+            matches!(
+                &cli.command,
+                Command::Crawl { .. } | Command::Lint { .. } | Command::Diff { .. }
+            ),
+            "--aeo requires crawl, lint or diff"
+        );
+        crawl.probe_llms = true;
+    }
     let policy = Arc::new(policy);
     let mut findings = match cli.command {
         Command::Diff { before, after } => report::diff(&read(&before)?, &read(&after)?),
