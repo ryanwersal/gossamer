@@ -50,6 +50,21 @@ fn validate(severity: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_options(id: &str, options: &toml::Table) -> Result<()> {
+    for (key, value) in options {
+        let valid = match key.as_str() {
+            "max" | "min" | "max_pixels" => value.as_integer().is_some_and(|n| n >= 0),
+            "include_nonindexable" | "ignore_when_all_noindex" => value.is_bool(),
+            "agents" => value
+                .as_array()
+                .is_some_and(|a| a.iter().all(toml::Value::is_str)),
+            _ => false,
+        };
+        ensure!(valid, "unknown or invalid setting {key} for {id}");
+    }
+    Ok(())
+}
+
 impl Config {
     pub fn read(path: &Path) -> Result<Self> {
         let s =
@@ -69,7 +84,12 @@ impl Config {
             "unknown preset {preset}"
         );
         for rule in rules {
-            let level = if preset.as_str() == Some("none") {
+            let level = if preset.as_str() == Some("none")
+                || (preset.as_str() == Some("recommended")
+                    && matches!(
+                        rule.id,
+                        "heading.repeated" | "h2.multiple" | "image.empty-alt"
+                    )) {
                 "off"
             } else {
                 rule.severity
@@ -114,6 +134,7 @@ impl Config {
                 validate(s)?;
                 *level = s.into();
             }
+            validate_options(&id, &table)?;
             options.insert(id, table);
         }
         let mut overrides = vec![];

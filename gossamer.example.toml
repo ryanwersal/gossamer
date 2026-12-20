@@ -12,7 +12,7 @@ external = false
 fragments = true
 
 [rules]
-preset = "recommended"
+preset = "all"
 "title.missing" = "error"
 
 [rules."title.too-long"]

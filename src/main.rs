@@ -121,7 +121,26 @@ async fn run() -> Result<bool> {
             offline,
         } => {
             probes.external = !offline;
-            let (mut f, sources) = local::scan(&paths, root.as_deref())?;
+            let (remote, local): (Vec<_>, Vec<_>) = paths
+                .into_iter()
+                .partition(|s| s.starts_with("http://") || s.starts_with("https://"));
+            ensure!(
+                !offline || remote.is_empty(),
+                "direct URL checks require network access"
+            );
+            let (mut f, mut sources) = if local.is_empty() {
+                (vec![], vec![])
+            } else {
+                local::scan(&local, root.as_deref())?
+            };
+            for s in remote {
+                let url = Url::parse(&s)?;
+                ensure!(
+                    gossamer::http::safe(&url),
+                    "URL credentials are not supported"
+                );
+                sources.push((s, url));
+            }
             f.extend(links::check(sources, &Default::default(), &probes).await?);
             policy.apply(&mut f);
             f
