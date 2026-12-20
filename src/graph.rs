@@ -1,0 +1,688 @@
+use crate::{Finding, Options, Page, Response, Rule, Site};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use url::Url;
+
+pub const RULES: &[Rule] = &[
+    Rule::new(
+        "graph.orphan",
+        "warn",
+        "No other internal page links to this page.",
+    ),
+    Rule::new(
+        "graph.unreachable",
+        "warn",
+        "Internal links to this page are disconnected from the crawl root.",
+    ),
+    Rule::new(
+        "graph.depth",
+        "warn",
+        "The shortest navigation path exceeds the click limit.",
+    ),
+    Rule::new(
+        "sitemap.missing",
+        "warn",
+        "An indexable page is absent from the sitemap.",
+    ),
+    Rule::new("sitemap.redirect", "warn", "A sitemap entry redirects."),
+    Rule::new(
+        "sitemap.noindex",
+        "warn",
+        "A sitemap page requests exclusion from the index.",
+    ),
+    Rule::new(
+        "sitemap.non-canonical",
+        "warn",
+        "A sitemap page declares a different canonical URL.",
+    ),
+    Rule::new(
+        "duplicate.title",
+        "warn",
+        "Multiple indexable pages share a title.",
+    ),
+    Rule::new(
+        "duplicate.description",
+        "warn",
+        "Multiple indexable pages share a meta description.",
+    ),
+    Rule::new(
+        "duplicate.h1",
+        "warn",
+        "Multiple indexable pages share a primary heading.",
+    ),
+    Rule::new(
+        "duplicate.content",
+        "warn",
+        "Multiple indexable pages share a content hash.",
+    ),
+    Rule::new("canonical.redirect", "warn", "The canonical URL redirects."),
+    Rule::new(
+        "canonical.noindex",
+        "error",
+        "The canonical target requests exclusion from the index.",
+    ),
+    Rule::new(
+        "canonical.chain",
+        "warn",
+        "The canonical target points to another canonical URL.",
+    ),
+    Rule::new(
+        "canonical.loop",
+        "error",
+        "Canonical declarations form a cycle.",
+    ),
+    Rule::new(
+        "hreflang.missing-self",
+        "warn",
+        "The language alternatives omit the current page.",
+    ),
+    Rule::new(
+        "hreflang.missing-return",
+        "error",
+        "A language alternative does not link back.",
+    ),
+    Rule::new(
+        "hreflang.conflicting-language",
+        "warn",
+        "The language code conflicts with the target's self-reference.",
+    ),
+    Rule::new(
+        "hreflang.redirect",
+        "warn",
+        "A language alternative redirects.",
+    ),
+    Rule::new(
+        "hreflang.noindex",
+        "error",
+        "A language alternative requests exclusion from the index.",
+    ),
+    Rule::new(
+        "hreflang.non-canonical",
+        "warn",
+        "A language alternative declares another canonical URL.",
+    ),
+    Rule::new(
+        "redirect.chain",
+        "warn",
+        "A redirect leads to another redirect.",
+    ),
+    Rule::new("redirect.loop", "error", "A redirect leads back to itself."),
+    Rule::new(
+        "redirect.internal-link",
+        "info",
+        "An internal navigation link goes through a redirect.",
+    ),
+];
+
+type Responses<'a> = BTreeMap<Url, &'a Response>;
+type Edges = BTreeMap<Url, Url>;
+
+fn key(url: &Url) -> Url {
+    let mut url = url.clone();
+    url.set_fragment(None);
+    url
+}
+
+fn html(response: &Response) -> Option<&Page> {
+    if (200..300).contains(&response.status) {
+        response.page.as_ref()
+    } else {
+        None
+    }
+}
+
+fn redirects(response: &Response) -> bool {
+    matches!(response.status, 301 | 302 | 303 | 307 | 308)
+}
+
+fn alternate(url: &Url, page: &Page) -> Option<Url> {
+    page.canonical
+        .as_ref()
+        .map(key)
+        .filter(|target| target != url)
+}
+
+pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
+    let origin = root.origin();
+    let responses: Responses = site
+        .responses
+        .iter()
+        .filter(|(url, response)| url.origin() == origin && response.error.is_none())
+        .map(|(url, response)| (key(url), response))
+        .collect();
+    let sitemap: BTreeSet<_> = site
+        .sitemap
+        .iter()
+        .filter(|url| url.origin() == origin)
+        .map(key)
+        .collect();
+    let max_depth = options
+        .get("graph.depth")
+        .and_then(|table| table.get("max"))
+        .and_then(toml::Value::as_integer)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(3);
+
+    let mut findings = Vec::new();
+    let mut redirects_to = Edges::new();
+    let mut canonicals = Edges::new();
+    let mut navigation = BTreeMap::new();
+    let mut indexable = BTreeMap::new();
+    for (url, response) in &responses {
+        let listed = sitemap.contains(url);
+        if redirects(response) {
+            if let Some(target) = response.location.as_ref().map(key) {
+                if listed {
+                    findings.push(Finding::new(url, "sitemap.redirect", &target));
+                }
+                if target.origin() == origin {
+                    redirects_to.insert(url.clone(), target);
+                }
+            }
+            continue;
+        }
+        let Some(page) = html(response) else { continue };
+        let links: BTreeSet<_> = page
+            .links
+            .iter()
+            .filter(|link| link.kind == "a")
+            .map(|link| key(&link.url))
+            .filter(|target| target != url && responses.contains_key(target))
+            .collect();
+        for target in &links {
+            if redirects(responses[target]) {
+                findings.push(Finding::new(url, "redirect.internal-link", target));
+            }
+        }
+        navigation.insert(url.clone(), links);
+        if listed && page.noindex {
+            findings.push(Finding::new(url, "sitemap.noindex", "noindex"));
+        }
+        if let Some(target) = alternate(url, page) {
+            if listed {
+                findings.push(Finding::new(url, "sitemap.non-canonical", &target));
+            }
+            if let Some(dest) = responses.get(&target) {
+                if redirects(dest) {
+                    findings.push(Finding::new(url, "canonical.redirect", &target));
+                } else if html(dest).is_some_and(|p| p.noindex) {
+                    findings.push(Finding::new(url, "canonical.noindex", &target));
+                }
+            }
+            if target.origin() == origin {
+                canonicals.insert(url.clone(), target);
+            }
+        } else if !page.noindex {
+            indexable.insert(url.clone(), page);
+            if !listed && !sitemap.is_empty() {
+                findings.push(Finding::new(
+                    url,
+                    "sitemap.missing",
+                    "URL absent from sitemap",
+                ));
+            }
+        }
+        languages(url, page, &responses, &mut findings);
+    }
+
+    let destinations = paths(
+        &redirects_to,
+        "redirect.chain",
+        "redirect.loop",
+        &mut findings,
+    );
+    paths(
+        &canonicals,
+        "canonical.chain",
+        "canonical.loop",
+        &mut findings,
+    );
+    let root = key(root);
+    let mut linked = BTreeSet::new();
+    for (source, links) in &navigation {
+        for link in links {
+            let target = destinations.get(link).unwrap_or(link);
+            if source != target {
+                linked.insert(target);
+            }
+        }
+    }
+    let start = destinations.get(&root).unwrap_or(&root);
+    let depths = click_depths(start, &navigation, &destinations);
+    for url in indexable.keys() {
+        match depths.get(url) {
+            Some(depth) if *depth > max_depth => findings.push(Finding::new(
+                url,
+                "graph.depth",
+                format!("{depth} clicks (maximum {max_depth})"),
+            )),
+            None if !linked.contains(url) => findings.push(Finding::new(
+                url,
+                "graph.orphan",
+                "No incoming navigation links",
+            )),
+            None if navigation.contains_key(start) => findings.push(Finding::new(
+                url,
+                "graph.unreachable",
+                format!("No navigation path from {root}"),
+            )),
+            _ => {}
+        }
+    }
+    duplicates(&indexable, &mut findings);
+    findings.sort_unstable();
+    findings
+}
+
+fn click_depths(
+    root: &Url,
+    navigation: &BTreeMap<Url, BTreeSet<Url>>,
+    destinations: &Edges,
+) -> BTreeMap<Url, usize> {
+    let mut queue = VecDeque::from([(root, 0)]);
+    let mut depths = BTreeMap::new();
+    while let Some((url, depth)) = queue.pop_front() {
+        if depths.contains_key(url) {
+            continue;
+        }
+        depths.insert(url.clone(), depth);
+        if let Some(links) = navigation.get(url) {
+            queue.extend(
+                links
+                    .iter()
+                    .map(|next| (destinations.get(next).unwrap_or(next), depth + 1)),
+            );
+        }
+    }
+    depths
+}
+
+// Each URL has at most one successor. Cache completed paths to avoid walking shared tails again.
+fn paths(edges: &Edges, chain_rule: &str, loop_rule: &str, findings: &mut Vec<Finding>) -> Edges {
+    let mut resolved = Edges::new();
+    for start in edges.keys() {
+        let mut path = Vec::new();
+        let mut positions = BTreeMap::new();
+        let mut current = start;
+        let terminal = loop {
+            let Some(next) = edges.get(current) else {
+                break current.clone();
+            };
+            if let Some(end) = resolved.get(current) {
+                break end.clone();
+            }
+            if let Some(index) = positions.insert(current, path.len()) {
+                for member in path.drain(index..) {
+                    findings.push(Finding::new(
+                        member,
+                        loop_rule,
+                        format!("Points to {} in cycle", edges[member]),
+                    ));
+                    resolved.insert(Url::clone(member), current.clone());
+                }
+                break current.clone();
+            }
+            path.push(current);
+            current = next;
+        };
+        for url in path {
+            let next = &edges[url];
+            if let Some(after) = edges.get(next) {
+                findings.push(Finding::new(url, chain_rule, format!("{next} -> {after}")));
+            }
+            resolved.insert(url.clone(), terminal.clone());
+        }
+    }
+    resolved
+}
+
+fn languages(url: &Url, page: &Page, responses: &Responses<'_>, findings: &mut Vec<Finding>) {
+    if page.hreflang.is_empty() {
+        return;
+    }
+    if !page.hreflang.values().any(|target| key(target) == *url) {
+        findings.push(Finding::new(
+            url,
+            "hreflang.missing-self",
+            "No self-reference",
+        ));
+    }
+    for (language, target) in &page.hreflang {
+        let target = key(target);
+        if target == *url {
+            continue;
+        }
+        let Some(response) = responses.get(&target) else {
+            continue;
+        };
+        let evidence = format!("{language} -> {target}");
+        if redirects(response) {
+            findings.push(Finding::new(url, "hreflang.redirect", evidence));
+            continue;
+        }
+        let Some(other) = html(response) else {
+            continue;
+        };
+        if other.noindex {
+            findings.push(Finding::new(url, "hreflang.noindex", &evidence));
+        }
+        if let Some(canonical) = alternate(&target, other) {
+            findings.push(Finding::new(
+                url,
+                "hreflang.non-canonical",
+                format!("{evidence} canonicalizes to {canonical}"),
+            ));
+        }
+        if !other.hreflang.values().any(|back| key(back) == *url) {
+            findings.push(Finding::new(url, "hreflang.missing-return", &evidence));
+        }
+        let mut codes = other
+            .hreflang
+            .iter()
+            .filter(|(code, dest)| !code.eq_ignore_ascii_case("x-default") && key(dest) == target)
+            .map(|(code, _)| code.as_str());
+        if !language.eq_ignore_ascii_case("x-default")
+            && let Some(first) = codes.next()
+            && !first.eq_ignore_ascii_case(language)
+            && !codes.any(|code| code.eq_ignore_ascii_case(language))
+        {
+            findings.push(Finding::new(
+                url,
+                "hreflang.conflicting-language",
+                format!("{evidence} identifies itself as {first}"),
+            ));
+        }
+    }
+}
+
+fn duplicates(pages: &BTreeMap<Url, &Page>, findings: &mut Vec<Finding>) {
+    let mut groups = BTreeMap::new();
+    for (url, page) in pages {
+        for (rule, value) in [
+            ("duplicate.title", &page.title),
+            ("duplicate.description", &page.description),
+            ("duplicate.h1", &page.h1),
+        ] {
+            let normalized = value
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            if !normalized.is_empty() {
+                groups
+                    .entry((rule, normalized))
+                    .or_insert_with(Vec::new)
+                    .push(url);
+            }
+        }
+        if page.content_hash != 0 {
+            groups
+                .entry(("duplicate.content", page.content_hash.to_string()))
+                .or_default()
+                .push(url);
+        }
+    }
+    for ((rule, _), urls) in groups {
+        if urls.len() < 2 {
+            continue;
+        }
+        for url in &urls {
+            let peer = if *url == urls[0] { urls[1] } else { urls[0] };
+            findings.push(Finding::new(
+                url,
+                rule,
+                format!("{} pages including {peer}", urls.len()),
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Link;
+
+    fn url(path: &str) -> Url {
+        Url::parse("https://example.org/")
+            .unwrap()
+            .join(path)
+            .unwrap()
+    }
+
+    fn page(links: &[&str]) -> Page {
+        Page {
+            links: links
+                .iter()
+                .map(|path| Link {
+                    kind: "a".into(),
+                    url: url(path),
+                    text: String::new(),
+                })
+                .collect(),
+            ..Page::default()
+        }
+    }
+
+    fn add(site: &mut Site, path: &str, page: Page) {
+        site.responses.insert(
+            url(path),
+            Response {
+                status: 200,
+                page: Some(page),
+                ..Response::default()
+            },
+        );
+    }
+
+    fn redirect(site: &mut Site, path: &str, dest: &str) {
+        site.responses.insert(
+            url(path),
+            Response {
+                status: 301,
+                location: Some(url(dest)),
+                ..Response::default()
+            },
+        );
+    }
+
+    fn affected(findings: &[Finding], rule: &str) -> Vec<Url> {
+        findings
+            .iter()
+            .filter(|f| f.rule == rule)
+            .map(|f| url(&f.url))
+            .collect()
+    }
+
+    #[test]
+    fn navigation_counts_clicks_and_distinguishes_disconnected_groups() {
+        let mut site = Site::default();
+        redirect(&mut site, "/", "/start");
+        let mut start = page(&["/a", "/old#one", "/old#two"]);
+        for kind in ["image", "canonical", "hreflang", "script", "stylesheet"] {
+            start.links.push(Link {
+                kind: kind.into(),
+                url: url("/alone"),
+                text: String::new(),
+            });
+        }
+        add(&mut site, "/start", start);
+        add(&mut site, "/a", page(&["/b"]));
+        redirect(&mut site, "/old", "/b");
+        add(&mut site, "/b", page(&["/c#section"]));
+        add(&mut site, "/c", page(&["/a"]));
+        add(&mut site, "/alone", page(&["/alone#top"]));
+        add(&mut site, "/x", page(&["/y"]));
+        add(&mut site, "/y", page(&["/x"]));
+        add(&mut site, "https://other.example/", page(&["/alone"]));
+        let options = Options::from([("graph.depth".into(), toml::from_str("max = 1").unwrap())]);
+        let f = analyze(&url("/"), &site, &options);
+        assert_eq!(affected(&f, "graph.depth"), [url("/c")]);
+        assert_eq!(affected(&f, "graph.orphan"), [url("/alone")]);
+        assert_eq!(affected(&f, "graph.unreachable"), [url("/x"), url("/y")]);
+        assert_eq!(affected(&f, "redirect.internal-link"), [url("/start")]);
+        assert_eq!(f.len(), 5);
+    }
+
+    #[test]
+    fn incomplete_paths_preserve_verified_hops_only() {
+        let mut site = Site::default();
+        redirect(&mut site, "/", "/old");
+        redirect(&mut site, "/old", "/unknown");
+        for (path, dest) in [("/a", "/b"), ("/b", "/unknown")] {
+            add(
+                &mut site,
+                path,
+                Page {
+                    canonical: Some(url(dest)),
+                    ..Page::default()
+                },
+            );
+        }
+        add(&mut site, "/x", page(&["/y"]));
+        add(&mut site, "/y", page(&["/x"]));
+        let f = analyze(&url("/"), &site, &Options::new());
+        assert_eq!(affected(&f, "redirect.chain"), [url("/")]);
+        assert_eq!(affected(&f, "canonical.chain"), [url("/a")]);
+        assert_eq!(f.len(), 2);
+    }
+
+    #[test]
+    fn loops_exclude_feeders_and_self_canonicals() {
+        let mut site = Site::default();
+        for (path, dest) in [("/a", "/b"), ("/b", "/c"), ("/c", "/b"), ("/d", "/d")] {
+            redirect(&mut site, path, dest);
+            add(
+                &mut site,
+                &format!("/pages{path}"),
+                Page {
+                    canonical: Some(url(&format!("/pages{dest}"))),
+                    ..Page::default()
+                },
+            );
+        }
+        let f = analyze(&url("/pages/d"), &site, &Options::new());
+        assert_eq!(
+            affected(&f, "redirect.loop"),
+            [url("/b"), url("/c"), url("/d")]
+        );
+        assert_eq!(
+            affected(&f, "canonical.loop"),
+            [url("/pages/b"), url("/pages/c")]
+        );
+        assert_eq!(affected(&f, "redirect.chain"), [url("/a")]);
+        assert_eq!(affected(&f, "canonical.chain"), [url("/pages/a")]);
+        assert_eq!(f.len(), 7);
+    }
+
+    #[test]
+    fn duplicates_compare_only_indexable_internal_pages() {
+        let mut site = Site::default();
+        let original = Page {
+            title: "Some Title".into(),
+            description: "A description".into(),
+            h1: "Heading".into(),
+            content_hash: 42,
+            ..page(&["/copy", "/1", "/2"])
+        };
+        add(&mut site, "/", original.clone());
+        add(
+            &mut site,
+            "/copy",
+            Page {
+                title: " SOME\n title ".into(),
+                ..original.clone()
+            },
+        );
+        add(&mut site, "/1", page(&[]));
+        add(&mut site, "/2", page(&[]));
+        add(&mut site, "http://example.org/", original.clone());
+        add(
+            &mut site,
+            "/private",
+            Page {
+                noindex: true,
+                ..original.clone()
+            },
+        );
+        add(
+            &mut site,
+            "/alias",
+            Page {
+                canonical: Some(url("/")),
+                ..original
+            },
+        );
+        let f = analyze(&url("/"), &site, &Options::new());
+        for field in ["title", "description", "h1", "content"] {
+            assert_eq!(
+                affected(&f, &format!("duplicate.{field}")),
+                [url("/"), url("/copy")]
+            );
+        }
+        assert_eq!(f.len(), 8);
+    }
+
+    #[test]
+    fn sitemap_and_alternates_use_observed_target_state() {
+        let mut site = Site::default();
+        let mut home = page(&[]);
+        for (lang, path) in [
+            ("fr", "/fr"),
+            ("de", "/old"),
+            ("es", "/unknown"),
+            ("it", "https://other.example/"),
+        ] {
+            home.hreflang.insert(lang.into(), url(path));
+        }
+        add(&mut site, "/", home);
+        add(&mut site, "https://other.example/", page(&[]));
+        redirect(&mut site, "/old", "/");
+        add(
+            &mut site,
+            "/fr",
+            Page {
+                noindex: true,
+                canonical: Some(url("/old")),
+                hreflang: BTreeMap::from([("fr-CA".into(), url("/fr"))]),
+                ..Page::default()
+            },
+        );
+        add(
+            &mut site,
+            "/alias",
+            Page {
+                canonical: Some(url("/fr")),
+                ..Page::default()
+            },
+        );
+        site.sitemap
+            .extend([url("/fr"), url("/old"), url("/unknown")]);
+        let f = analyze(&url("/"), &site, &Options::new());
+        for rule in [
+            "hreflang.missing-self",
+            "hreflang.missing-return",
+            "hreflang.conflicting-language",
+            "hreflang.redirect",
+            "hreflang.non-canonical",
+            "hreflang.noindex",
+            "sitemap.missing",
+        ] {
+            assert_eq!(affected(&f, rule), [url("/")], "{rule}");
+        }
+        for rule in [
+            "sitemap.noindex",
+            "sitemap.non-canonical",
+            "canonical.redirect",
+        ] {
+            assert_eq!(affected(&f, rule), [url("/fr")]);
+        }
+        assert_eq!(affected(&f, "sitemap.redirect"), [url("/old")]);
+        assert_eq!(affected(&f, "canonical.noindex"), [url("/alias")]);
+        assert_eq!(affected(&f, "canonical.chain"), [url("/alias")]);
+        assert_eq!(f.len(), 13);
+        assert!(
+            f.iter()
+                .all(|item| item.severity.is_empty()
+                    && RULES.iter().any(|rule| rule.id == item.rule))
+        );
+    }
+}
