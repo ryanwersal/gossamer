@@ -82,6 +82,7 @@ pub mod graph;
 pub mod http;
 pub mod links;
 pub mod local;
+pub mod meta;
 pub mod render;
 pub mod report;
 pub mod snapshot;
