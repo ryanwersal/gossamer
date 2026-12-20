@@ -28,6 +28,12 @@ struct Cli {
     fail_on: String,
     #[arg(long, global = true)]
     baseline: Option<PathBuf>,
+    /// Check recorded answers against this crawl or snapshot.
+    #[arg(long, global = true)]
+    citations: Option<PathBuf>,
+    /// Restrict diagnostics to answer engine and crawler visibility checks.
+    #[arg(long, global = true)]
+    aeo: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -106,6 +112,11 @@ async fn run() -> Result<bool> {
         }
         _ => {}
     }
+    ensure!(
+        cli.citations.is_none()
+            || matches!(&cli.command, Command::Crawl { .. } | Command::Lint { .. }),
+        "--citations requires crawl or lint"
+    );
     let config = if cli.config.is_some() || path.exists() {
         Config::read(path)?
     } else {
@@ -174,6 +185,13 @@ async fn run() -> Result<bool> {
                 }
                 _ => unreachable!(),
             };
+            if let Some(path) = cli.citations {
+                audit.findings.extend(gossamer::citations::analyze(
+                    &audit.root,
+                    &audit.site,
+                    &fs::read_to_string(path)?,
+                )?);
+            }
             audit.finish(&policy, &probes).await?;
             eprintln!(
                 "{} URLs, {} rendered, {:.2}s",
@@ -184,6 +202,22 @@ async fn run() -> Result<bool> {
             audit.findings
         }
     };
+    if cli.aeo {
+        findings.retain(|f| {
+            matches!(
+                f.rule.split('.').next().unwrap_or_default(),
+                "aeo"
+                    | "citation"
+                    | "geo"
+                    | "markdown"
+                    | "render"
+                    | "robots"
+                    | "crawl"
+                    | "http"
+                    | "answers"
+            )
+        });
+    }
     if let Some(path) = cli.baseline {
         findings = report::diff(&read(&path)?, &findings)
     }

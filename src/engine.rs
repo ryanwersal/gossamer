@@ -56,6 +56,7 @@ pub const RULES: &[Rule] = &[
 pub fn rules() -> Vec<Rule> {
     [
         RULES,
+        citations::RULES,
         page::RULES,
         quality::RULES,
         geo::RULES,

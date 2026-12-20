@@ -166,6 +166,7 @@ pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(3);
 
+    let include_depth = enabled(options, "graph.depth", "include_nonindexable");
     let include_orphans = enabled(options, "graph.orphan", "include_nonindexable");
     let ignore_noindex_targets = enabled(options, "canonical.noindex", "ignore_when_all_noindex")
         && responses
@@ -262,11 +263,13 @@ pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
     for url in navigation.keys() {
         let eligible = indexable.contains(url);
         match depths.get(url) {
-            Some(depth) if eligible && *depth > max_depth => findings.push(Finding::new(
-                url,
-                "graph.depth",
-                format!("{depth} clicks (maximum {max_depth})"),
-            )),
+            Some(depth) if (eligible || include_depth) && *depth > max_depth => {
+                findings.push(Finding::new(
+                    url,
+                    "graph.depth",
+                    format!("{depth} clicks (maximum {max_depth})"),
+                ))
+            }
             None if (eligible || include_orphans) && !linked.contains(url) => findings.push(
                 Finding::new(url, "graph.orphan", "No incoming navigation links"),
             ),
@@ -276,6 +279,20 @@ pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
                 format!("No navigation path from {root}"),
             )),
             _ => {}
+        }
+    }
+    for entry in &sitemap {
+        if let Some(response) = responses.get(entry)
+            && response.page.is_none()
+            && response.status == 200
+            && !linked.contains(entry)
+            && entry != start
+        {
+            findings.push(Finding::new(
+                entry,
+                "graph.orphan",
+                "Sitemap resource has no incoming navigation links",
+            ));
         }
     }
     duplicates(&responses, &indexable, options, &mut findings);

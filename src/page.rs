@@ -332,8 +332,10 @@ fn related(page: &mut Page, base: &Url, el: ElementRef<'_>) {
         "hreflang"
     } else if token(rel, "stylesheet") {
         "stylesheet"
-    } else if token(rel, "icon") || token(rel, "apple-touch-icon") {
+    } else if token(rel, "icon") || token(rel, "apple-touch-icon") || token(rel, "mask-icon") {
         "image"
+    } else if token(rel, "manifest") || token(rel, "search") {
+        "metadata"
     } else if token(rel, "preload") {
         match attr(el, "as") {
             "style" => "stylesheet",
@@ -789,7 +791,7 @@ pub fn analyze(url: &Url, html: &Html, options: &Options) -> (Page, Vec<Finding>
         audit.report("link.no-internal", "0 followed internal links");
     }
     audit.limit("link.high-internal", audit.internal, "max", 100, "links");
-    audit.limit("link.high-external", audit.external, "max", 100, "links");
+    audit.limit("link.high-external", audit.external, "max", 10, "links");
 
     let content = text(html.select(&BODY).next().unwrap_or(root), false);
     page.words = content.split_whitespace().count();

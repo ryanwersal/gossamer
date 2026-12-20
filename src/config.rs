@@ -55,6 +55,10 @@ fn validate_options(id: &str, options: &toml::Table) -> Result<()> {
         let valid = match key.as_str() {
             "max" | "min" | "max_pixels" => value.as_integer().is_some_and(|n| n >= 0),
             "include_nonindexable" | "ignore_when_all_noindex" => value.is_bool(),
+            "agents" if id == "aeo.access" => value.as_table().is_some_and(|t| {
+                t.values()
+                    .all(|v| matches!(v.as_str(), Some("allow" | "block" | "ignore")))
+            }),
             "agents" => value
                 .as_array()
                 .is_some_and(|a| a.iter().all(toml::Value::is_str)),

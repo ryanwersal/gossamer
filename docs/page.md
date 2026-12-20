@@ -22,7 +22,7 @@ counts use Unicode scalar values after whitespace normalization.
 | `image.long-alt` | max | 100 | Alt text, characters |
 | `link.long-anchor` | max | 100 | Link name, characters |
 | `link.high-internal` | max | 100 | Followed links to other pages on the same host |
-| `link.high-external` | max | 100 | Followed links to other hosts |
+| `link.high-external` | max | 10 | Followed links to other hosts |
 
 For example, these entries in the options map allow longer titles and shorter pages.
 
