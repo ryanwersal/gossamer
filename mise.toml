@@ -1,5 +1,5 @@
 [tools]
-rust = { version = "1.97.1", components = "rustfmt,clippy" }
+rust = { version = "1.97.1", components = "rustfmt,clippy,llvm-tools-preview" }
 
 [tasks.check]
 run = [
@@ -17,4 +17,12 @@ run = [
   "target/release/gossamer check --offline README.md docs",
   "target/release/gossamer rules --plugin aeo",
   "tar -czf target/gossamer.tar.gz -C target/release gossamer",
+]
+
+[tasks.coverage]
+description = "Run tests with LLVM coverage and write a browsable report"
+tools = { "aqua:taiki-e/cargo-llvm-cov" = "0.9.0" }
+run = [
+  "cargo llvm-cov --locked --html",
+  "cargo llvm-cov report --fail-under-lines 90",
 ]

@@ -39,6 +39,8 @@ To try a single command, run `mise exec github:ryanwersal/gossamer@0.1.0 -- goss
 
 Use `mise run check` for formatting, Clippy and tests. `mise run build` compiles the release binary. `mise run package` also checks the documentation and creates an archive in `target/`. Linux build hosts need a C compiler, pkg-config and OpenSSL development headers. SQLite is bundled.
 
+Run `mise run coverage` for a clean LLVM report in `target/llvm-cov/html/index.html`. CI publishes the report and requires 90% line coverage. This metric includes Rust unit tests inside source files. Integration test files and the optional JavaScript helper are excluded.
+
 ## First audit
 
 ```sh
