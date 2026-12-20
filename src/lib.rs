@@ -77,6 +77,7 @@ pub struct Site {
 }
 
 pub type Options = BTreeMap<String, toml::Table>;
+pub mod access;
 pub mod checks;
 pub mod citations;
 pub mod config;

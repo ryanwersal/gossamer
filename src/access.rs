@@ -1,0 +1,435 @@
+use crate::{Finding, Options, Rule, Site};
+
+use std::collections::{BTreeMap, BTreeSet};
+use url::{Position, Url};
+
+pub const RULES: &[Rule] = &[
+    Rule::new(
+        "aeo.access",
+        "warn",
+        "Page robots policy differs from the configured agent expectation",
+    ),
+    Rule::new(
+        "aeo.content-signal",
+        "info",
+        "Declared content use preference",
+    ),
+    Rule::new(
+        "aeo.content-signal-conflict",
+        "warn",
+        "Content use preferences disagree for the same scope",
+    ),
+    Rule::new(
+        "aeo.access-config",
+        "warn",
+        "Invalid agent access expectation",
+    ),
+];
+
+const BOTS: &[(&str, &str)] = &[
+    ("Googlebot", "search"),
+    ("OAI-SearchBot", "search"),
+    ("Claude-SearchBot", "search"),
+    ("PerplexityBot", "search"),
+    ("ChatGPT-User", "user-fetch"),
+    ("Claude-User", "user-fetch"),
+    ("Perplexity-User", "user-fetch"),
+    ("GPTBot", "training"),
+    ("ClaudeBot", "training"),
+    ("CCBot", "training"),
+    ("Applebot-Extended", "training"),
+    ("Google-Extended", "google-extended"),
+];
+
+#[derive(Default)]
+struct Policy {
+    rules: Vec<PathRule>,
+    has_path_directive: bool,
+    signals: Signals,
+}
+
+struct PathRule {
+    pattern: String,
+    allow: bool,
+    line: usize,
+}
+
+impl PathRule {
+    fn matches(&self, path: &str) -> bool {
+        let exact = self.pattern.strip_suffix('$');
+        let pattern = exact.unwrap_or(&self.pattern);
+        let Some((prefix, tail)) = pattern.split_once('*') else {
+            return if exact.is_some() {
+                path == pattern
+            } else {
+                path.starts_with(pattern)
+            };
+        };
+        let Some(mut rest) = path.strip_prefix(prefix) else {
+            return false;
+        };
+        let mut chunks = tail.split('*');
+        if exact.is_some() {
+            let Some(before) = rest.strip_suffix(chunks.next_back().unwrap()) else {
+                return false;
+            };
+            rest = before;
+        }
+        for chunk in chunks {
+            let Some((_, after)) = rest.split_once(chunk) else {
+                return false;
+            };
+            rest = after;
+        }
+        true
+    }
+}
+
+const KEYS: [&str; 3] = ["search", "ai-input", "ai-train"];
+#[derive(Default, Clone, Copy)]
+struct Signals([u8; 3]);
+
+impl Signals {
+    fn add(&mut self, value: &str) {
+        for pair in value.split(',') {
+            let Some((key, v)) = pair.split_once('=') else {
+                continue;
+            };
+            if let Some(i) = KEYS.iter().position(|k| key.trim().eq_ignore_ascii_case(k)) {
+                self.0[i] |= match v.trim().to_ascii_lowercase().as_str() {
+                    "yes" => 1,
+                    "no" => 2,
+                    _ => 0,
+                };
+            }
+        }
+    }
+    fn report(&self, url: &Url, scope: &str, header: Signals, out: &mut Vec<Finding>) {
+        for (i, key) in KEYS.iter().enumerate() {
+            let r = self.0[i];
+            let h = header.0[i];
+            if r | h == 0 {
+                continue;
+            }
+            let label = |n: u8| ["unset", "yes", "no", "yes+no"][n as usize];
+            let id = if r | h == 3 {
+                "aeo.content-signal-conflict"
+            } else {
+                "aeo.content-signal"
+            };
+            out.push(Finding::new(
+                url,
+                id,
+                format!(
+                    "preference={key} scope={scope} robots.txt={} Content-Signal-header={}",
+                    label(r),
+                    label(h)
+                ),
+            ));
+        }
+    }
+}
+
+fn parse(text: &str) -> BTreeMap<String, Policy> {
+    let mut policies = BTreeMap::<String, Policy>::new();
+    let mut names = BTreeSet::new();
+    let mut directives = false;
+    for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        let Some((key, val)) = line.split('#').next().unwrap_or("").split_once(':') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let val = val.trim();
+        if key == "user-agent" {
+            if directives {
+                names.clear();
+                directives = false;
+            }
+            if let Some(name) = val.split_ascii_whitespace().next() {
+                names.insert(name.to_ascii_lowercase());
+            }
+            continue;
+        }
+        if !matches!(key.as_str(), "allow" | "disallow" | "content-signal") {
+            continue;
+        }
+        directives = true;
+        if names.is_empty() && key == "content-signal" {
+            names.insert("*".to_owned());
+        }
+        for name in &names {
+            let p = policies.entry(name.clone()).or_default();
+            if key == "content-signal" {
+                p.signals.add(val);
+            } else {
+                p.has_path_directive = true;
+                if val.is_empty() {
+                    continue;
+                }
+                p.rules.push(PathRule {
+                    pattern: robotstxt::parser::escape_pattern(val),
+                    allow: key == "allow",
+                    line: i + 1,
+                });
+            }
+        }
+    }
+    for p in policies.values_mut() {
+        p.rules
+            .sort_by_key(|r| std::cmp::Reverse((r.pattern.len(), r.allow)));
+    }
+    policies
+}
+
+pub fn analyze(root: &Url, robots: &str, site: &Site, options: &Options) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let policies = parse(robots);
+    let mut bots: BTreeMap<_, _> = BOTS
+        .iter()
+        .map(|&(token, role)| {
+            (
+                token.to_ascii_lowercase(),
+                (
+                    token,
+                    role,
+                    matches!(role, "search" | "user-fetch").then_some(true),
+                ),
+            )
+        })
+        .collect();
+    if let Some(agents) = options.get("aeo.access").and_then(|t| t.get("agents")) {
+        if let Some(table) = agents.as_table() {
+            for (token, value) in table {
+                let expected = match value.as_str() {
+                    Some("allow") => Some(true),
+                    Some("block") => Some(false),
+                    Some("ignore") => None,
+                    _ => {
+                        out.push(Finding::new(
+                            root,
+                            "aeo.access-config",
+                            format!("{token}: expected allow, block or ignore"),
+                        ));
+                        continue;
+                    }
+                };
+                bots.entry(token.to_ascii_lowercase())
+                    .or_insert((token, "custom", None))
+                    .2 = expected;
+            }
+        } else {
+            out.push(Finding::new(
+                root,
+                "aeo.access-config",
+                "agents must be a table",
+            ));
+        }
+    }
+    let fallback = Policy::default();
+    let global = policies.get("*").unwrap_or(&fallback);
+    let mut groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+    for (name, &(token, role, expected)) in &bots {
+        if let Some(expected) = expected {
+            let scope = if policies.get(name).is_some_and(|p| p.has_path_directive) {
+                name.as_str()
+            } else {
+                "*"
+            };
+            groups
+                .entry(scope)
+                .or_default()
+                .push((token, role, expected));
+        }
+    }
+    let scoped_signals: Vec<_> = policies
+        .iter()
+        .filter(|(scope, p)| scope.as_str() != "*" && p.signals.0 != [0; 3])
+        .collect();
+    let origin = root.origin();
+    for (url, response) in &site.responses {
+        if response.page.is_none() || response.error.is_some() || url.origin() != origin {
+            continue;
+        }
+        let path =
+            robotstxt::parser::escape_pattern(&url[Position::BeforePath..Position::AfterQuery]);
+        for (&scope, agents) in &groups {
+            let policy = policies.get(scope).unwrap_or(&fallback);
+            let matched = policy.rules.iter().find(|r| r.matches(&path));
+            let allowed = matched.is_none_or(|r| r.allow);
+            for &(token, role, expected) in agents {
+                if allowed == expected {
+                    continue;
+                }
+                let state = |allow| if allow { "allow" } else { "block" };
+                let evidence = matched.map_or_else(
+                    || "no matching path rule".to_string(),
+                    |r| {
+                        format!(
+                            "line {} {}: {}",
+                            r.line,
+                            if r.allow { "Allow" } else { "Disallow" },
+                            r.pattern
+                        )
+                    },
+                );
+                let expected = state(expected);
+                let actual = state(allowed);
+                out.push(Finding::new(url,"aeo.access",format!(
+                    "bot={token} role={role} expected={expected} actual={actual} robots.txt group={scope} {evidence}"
+                )));
+            }
+        }
+        let mut header = Signals::default();
+        if let Some(value) = response.headers.get("content-signal") {
+            header.add(value);
+        }
+        global.signals.report(url, "*", header, &mut out);
+        for &(scope, p) in &scoped_signals {
+            let mut relevant = header;
+            for (v, r) in relevant.0.iter_mut().zip(p.signals.0) {
+                if r == 0 {
+                    *v = 0;
+                }
+            }
+            p.signals.report(url, scope, relevant, &mut out);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Page, Response};
+    fn root() -> Url {
+        Url::parse("https://example.org/").unwrap()
+    }
+    fn site(paths: &[&str]) -> Site {
+        let mut s = Site::default();
+        for path in paths {
+            s.responses.insert(
+                root().join(path).unwrap(),
+                Response {
+                    page: Some(Page::default()),
+                    ..Default::default()
+                },
+            );
+        }
+        s
+    }
+    #[test]
+    fn per_page_roles_and_exceptions() {
+        let mut s = site(&[
+            "/",
+            "/private/a",
+            "/private/view?ok",
+            "https://example.net/private/a",
+        ]);
+        s.responses
+            .insert(root().join("/private/file").unwrap(), Response::default());
+        let robots = "User-agent: Googlebot\nDisallow: /private/*\nAllow: /private/view?ok$\nUser-agent: GPTBot\nDisallow: /\nUser-agent: Google-Extended\nDisallow: /";
+        let results = analyze(&root(), robots, &s, &Options::new());
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].url, "https://example.org/private/a");
+        assert!(
+            results[0]
+                .evidence
+                .contains("bot=Googlebot role=search expected=allow actual=block")
+        );
+        let opts = toml::from_str(
+            r#"["aeo.access".agents]
+ googlebot="ignore"
+ GPTBot="allow"
+ Google-Extended="allow"
+ ChatGPT-User="block""#,
+        )
+        .unwrap();
+        let results = analyze(&root(), robots, &s, &opts);
+        assert_eq!(results.len(), 9);
+        for role in ["training", "google-extended", "user-fetch"] {
+            assert!(
+                results
+                    .iter()
+                    .any(|f| f.evidence.contains(&format!("role={role}")))
+            );
+        }
+    }
+    #[test]
+    fn preference_conflicts_are_independent_of_access() {
+        let mut s = site(&["/", "/other"]);
+        s.responses
+            .get_mut(&root())
+            .unwrap()
+            .headers
+            .insert("content-signal".into(), "search=no, ai-input=yes".into());
+        let results = analyze(
+            &root(),
+            "User-agent: *\nContent-Signal: Search=YES, ai-train=no # ai-input=no\nAllow: /",
+            &s,
+            &Options::new(),
+        );
+        assert_eq!(results.len(), 5);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|f| f.rule == "aeo.content-signal-conflict")
+                .count(),
+            1
+        );
+        assert!(
+            results
+                .iter()
+                .all(|f| f.rule.starts_with("aeo.content-signal")
+                    && f.severity.is_empty()
+                    && RULES.iter().any(|r| r.id == f.rule))
+        );
+    }
+    #[test]
+    fn merges_specific_groups_and_prefers_allow_on_ties() {
+        let robots = "User-agent: *\nDisallow: /\nUser-agent: ClaudeBot\nDisallow: /one\nUser-agent: claudebot\nAllow: /one";
+        let opts = toml::from_str(
+            r#"["aeo.access".agents]
+ ClaudeBot="block""#,
+        )
+        .unwrap();
+        let results = analyze(&root(), robots, &site(&["/one"]), &opts);
+        assert!(results.iter().any(|f|f.evidence.contains("bot=ClaudeBot")&&f.evidence.contains("Allow: /one")));
+    }
+    #[test]
+    #[ignore = "manual many-path benchmark"]
+    fn many_paths() {
+        let mut s = Site::default();
+        for i in 0..10_000 {
+            s.responses.insert(
+                root().join(&format!("/articles/{i}")).unwrap(),
+                Response {
+                    page: Some(Page::default()),
+                    ..Default::default()
+                },
+            );
+        }
+        let mut robots = "User-agent: *\nDisallow: /*?draft=1$\n".to_owned();
+        for i in 0..100 {
+            robots.push_str(&format!("Disallow: /category/{i}/\n"));
+        }
+        let now = std::time::Instant::now();
+        let results = analyze(&root(), &robots, &s, &Options::new());
+        eprintln!("10,000 pages, 101 rules, 7 agents: {:?}", now.elapsed());
+        assert!(results.is_empty());
+    }
+
+    #[test]
+    fn empty_specific_rule_and_repeated_suffix() {
+        let robots = "User-agent: *
+Disallow: /*a$
+User-agent: Googlebot
+Disallow:";
+        let results = analyze(&root(), robots, &site(&["/aa", "/aab"]), &Options::new());
+        assert_eq!(results.len(), 6);
+        assert!(
+            results
+                .iter()
+                .all(|f| f.url.ends_with("/aa") && !f.evidence.contains("Googlebot"))
+        );
+    }
+}
