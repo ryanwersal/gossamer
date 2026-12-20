@@ -1,12 +1,15 @@
 use crate::Link;
 use cssparser::{Parser, ParserInput, Token};
 use scraper::{ElementRef, Html};
-use url::Url;
+use std::collections::{HashMap, HashSet};
+use url::{Position, Url};
 
 /// Find CSS resources in style sheets, inline styles and SVG presentation attributes.
 pub fn extract(url: &Url, html: &Html) -> Vec<Link> {
     let mut links = Vec::new();
+    let mut local_ids = HashMap::new();
     for element in html.tree.root().descendants().filter_map(ElementRef::wrap) {
+        let before = links.len();
         let svg = element.value().name.ns.as_ref() == "http://www.w3.org/2000/svg";
         for (name, value) in element.value().attrs() {
             if name == "style" || (svg && presentation_url(name)) {
@@ -26,8 +29,42 @@ pub fn extract(url: &Url, html: &Html) -> Vec<Link> {
                 &mut links,
             );
         }
+        if links.len() == before {
+            continue;
+        }
+        if let Some(scope) = template(element) {
+            if !scope
+                .attr("shadowrootmode")
+                .is_some_and(|s| s.eq_ignore_ascii_case("open") || s.eq_ignore_ascii_case("closed"))
+            {
+                links.truncate(before);
+                continue;
+            }
+            let ids = local_ids.entry(scope.id()).or_insert_with(|| {
+                scope
+                    .descendants()
+                    .filter_map(ElementRef::wrap)
+                    .filter(|el| el.attr("id").is_some() && template(*el) == Some(scope))
+                    .filter_map(|el| el.attr("id"))
+                    .collect::<HashSet<_>>()
+            });
+            links
+                .extract_if(before.., |link| {
+                    let target = &link.url;
+                    target[..Position::AfterQuery] == url[..Position::AfterQuery]
+                        && target.fragment().is_some_and(|f| ids.contains(f))
+                })
+                .for_each(drop);
+        }
     }
     links
+}
+
+fn template(element: ElementRef<'_>) -> Option<ElementRef<'_>> {
+    element
+        .ancestors()
+        .filter_map(ElementRef::wrap)
+        .find(|e| e.value().name() == "template")
 }
 
 fn presentation_url(name: &str) -> bool {
@@ -151,6 +188,20 @@ mod tests {
     fn destinations(links: &[Link]) -> Vec<&str> {
         assert!(links.iter().all(|link| link.kind == "css"));
         links.iter().map(|link| link.url.as_str()).collect()
+    }
+
+    #[test]
+    fn svg_references_resolve_only_inside_their_own_shadow_root() {
+        let url = Url::parse("https://example.org/").unwrap();
+        let html = Html::parse_document(
+            r#"<div><template shadowrootmode="open"><svg><defs><marker id="end"/></defs><path marker-end="url(#end)" fill="url(#absent)"/></svg></template></div>
+        <section><template shadowrootmode="closed"><svg><path marker-end="url(#end)"/></svg></template></section>
+        <template><img style="background:url(inactive.png)"></template>"#,
+        );
+        assert_eq!(
+            destinations(&extract(&url, &html)),
+            ["https://example.org/#absent", "https://example.org/#end"]
+        );
     }
 
     #[test]

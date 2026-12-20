@@ -20,3 +20,6 @@ functions, including quoted image candidates in `image-set()`. Stylesheets also 
 `@import` rules. Namespace identifiers, comments and ordinary CSS strings such as
 `content: "url(example)"` contribute no links. Extraction does not evaluate
 selectors, media conditions or the cascade.
+
+Inert templates are skipped. CSS fragments resolved within a declarative
+shadow root do not require IDs in the outer document.
