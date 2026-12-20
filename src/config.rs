@@ -54,7 +54,9 @@ fn validate_options(id: &str, options: &toml::Table) -> Result<()> {
     for (key, value) in options {
         let valid = match key.as_str() {
             "max" | "min" | "max_pixels" => value.as_integer().is_some_and(|n| n >= 0),
-            "include_nonindexable" | "ignore_when_all_noindex" => value.is_bool(),
+            "include_same_host" | "include_nonindexable" | "ignore_when_all_noindex" => {
+                value.is_bool()
+            }
             "agents" if id == "aeo.access" => value.as_table().is_some_and(|t| {
                 t.values()
                     .all(|v| matches!(v.as_str(), Some("allow" | "block" | "ignore")))
@@ -71,9 +73,34 @@ fn validate_options(id: &str, options: &toml::Table) -> Result<()> {
 
 impl Config {
     pub fn read(path: &Path) -> Result<Self> {
-        let s =
-            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        Ok(toml::from_str(&s)?)
+        fn load(path: &Path, depth: usize) -> Result<toml::Table> {
+            ensure!(depth < 16, "configuration inheritance too deep or cyclic");
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            let mut table: toml::Table = toml::from_str(&text)?;
+            let Some(base) = table.remove("extends") else {
+                return Ok(table);
+            };
+            let base = base
+                .as_str()
+                .context("extends must be a relative file path")?;
+            ensure!(Path::new(base).is_relative(), "extends must be relative");
+            let mut parent = load(&path.with_file_name(base), depth + 1)?;
+            merge(&mut parent, table);
+            Ok(parent)
+        }
+        fn merge(base: &mut toml::Table, overrides: toml::Table) {
+            for (k, v) in overrides {
+                if let (Some(toml::Value::Table(previous)), toml::Value::Table(next)) =
+                    (base.get_mut(&k), &v)
+                {
+                    merge(previous, next.clone());
+                } else {
+                    base.insert(k, v);
+                }
+            }
+        }
+        Ok(load(path, 0)?.try_into()?)
     }
     pub fn compile(mut self, rules: &[Rule]) -> Result<(Crawl, Auth, links::Config, Policy)> {
         let mut levels = BTreeMap::new();

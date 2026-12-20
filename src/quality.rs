@@ -168,7 +168,7 @@ fn declaration(el: ElementRef<'_>) -> Option<&'static str> {
     }
 }
 
-pub fn analyze(url: &Url, html: &Html, _options: &Options) -> Vec<Finding> {
+pub fn analyze(url: &Url, html: &Html, options: &Options) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut report = |rule: &str, evidence: &str| {
         findings.push(Finding::new(
@@ -258,6 +258,11 @@ pub fn analyze(url: &Url, html: &Html, _options: &Options) -> Vec<Finding> {
             }
         }
     }
+    let include_local = options
+        .get("link.localhost")
+        .and_then(|o| o.get("include_same_host"))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(false);
     let source = url.host_str().unwrap_or_default().trim_end_matches('.');
     for el in elements {
         let tag = el.value().name();
@@ -281,10 +286,11 @@ pub fn analyze(url: &Url, html: &Html, _options: &Options) -> Vec<Finding> {
             let mut check = |raw: &str| {
                 if let Ok(target) = parent.join(raw.trim())
                     && matches!(target.scheme(), "http" | "https")
-                    && target
+                    && let Some(rule) = environment(&target)
+                    && (target
                         .host_str()
                         .is_some_and(|h| h.trim_end_matches('.') != source)
-                    && let Some(rule) = environment(&target)
+                        || (include_local && rule == "link.localhost"))
                 {
                     report(
                         rule,

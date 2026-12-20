@@ -45,6 +45,11 @@ pub const RULES: &[Rule] = &[
         "URL contains a session identifier",
     ),
     Rule::new("url.credentials", "error", "URL embeds credentials"),
+    Rule::new(
+        "security.form-on-http",
+        "error",
+        "Unencrypted page contains a form",
+    ),
     Rule::new("security.http", "warn", "URL uses unencrypted HTTP"),
     Rule::new(
         "security.unsafe-cross-origin-links",
@@ -374,7 +379,7 @@ pub const RULES: &[Rule] = &[
 static METADATA: LazyLock<Selector> = LazyLock::new(|| {
     Selector::parse(
         "meta, link, script, a[href][target], area[href][target], iframe[src], audio[src], video[src], source[src],
-         embed[src], object[data], form[action], [itemtype], [itemscope], [typeof]",
+         embed[src], object[data], form, [itemtype], [itemscope], [typeof]",
     )
     .unwrap()
 });
@@ -1210,6 +1215,9 @@ pub fn analyze(
                     attr("src")
                 }
                 "form" => {
+                    if url.scheme() == "http" {
+                        a.report("security.form-on-http", "form on insecure page");
+                    }
                     if resolve(base, attr("action")).is_some_and(|u| u.scheme() == "http") {
                         a.report("security.insecure-form", attr("action"));
                     }
