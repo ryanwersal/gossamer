@@ -81,4 +81,5 @@ pub mod discovery;
 pub mod graph;
 pub mod http;
 pub mod local;
+pub mod render;
 pub mod report;
