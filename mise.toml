@@ -35,3 +35,8 @@ run = [
   "python -B -m unittest discover -s tools",
   "python tools/perf.py",
 ]
+
+[tasks."test:browser"]
+description = "Exercise the optional sandboxed Chromium helper with local fixtures"
+tools = { node = "24.24.0" }
+run = "cargo test --locked render::tests::local_browser -- --ignored"

@@ -14,7 +14,8 @@ export NODE_PATH="$prefix/node_modules"
 
 Keep NODE_PATH absolute and exported when running the scanner. Chromium must
 support sandboxed execution under your account. To test the setup locally, run
-`cargo test --offline -j 3 render::tests::local_browser -- --ignored`.
+`mise run test:browser`. The task selects a concrete Node executable so the
+helper can run with its restricted environment.
 The test supplies synthetic responses in memory and checks a loopback listener for unexpected traffic.
 
 Use `render::candidate` to identify sparse pages containing script tags.
