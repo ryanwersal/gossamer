@@ -12,21 +12,23 @@ On Apple Silicon or Intel macOS, use Homebrew.
 brew install --cask ryanwersal/tools/gossamer
 ```
 
-On Linux x86-64, download the [release](https://github.com/ryanwersal/gossamer/releases) built on Ubuntu 24.04. The binary uses system OpenSSL. This example pins a release for CI and verifies the archive.
+For Linux and macOS on ARM64 or x86-64, add this pin to your project's `mise.toml`. The [mise GitHub backend](https://mise.jdx.dev/dev-tools/backends/github.html) selects the release for each host.
 
-```sh
-set -eu
-version=0.1.0
-base=https://github.com/ryanwersal/gossamer/releases/download/v$version
-archive=gossamer_${version}_linux_amd64.tar.gz
-curl -fsSLO "$base/$archive"
-curl -fsSLO "$base/SHA256SUMS"
-grep "  $archive\$" SHA256SUMS | sha256sum -c -
-tar -xzf "$archive"
-./gossamer check --offline README.md docs
+```toml
+[tools]
+"github:ryanwersal/gossamer" = "0.1.0"
+
+[tasks.links]
+run = "gossamer check --offline README.md docs"
 ```
 
-To build from source, use stable Rust and `cargo build --locked --release`. Linux build hosts need a C compiler, pkg-config and OpenSSL development headers. SQLite is bundled. [Linux CI](.github/workflows/linux.yml) tests, builds and runs the binary.
+Run `mise install` and `mise run links`. For reproducible CI, commit the generated `mise.lock` with the checksums for your runner platforms and use `mise install --locked`. To try a single command, run `mise exec github:ryanwersal/gossamer@0.1.0 -- gossamer --version`.
+
+[Releases](https://github.com/ryanwersal/gossamer/releases) include checksums. Linux binaries use system OpenSSL and are built and tested on Ubuntu 24.04.
+
+## Development
+
+Use `mise run check` for formatting, Clippy and tests. `mise run build` compiles the release binary. `mise run package` also checks the documentation and creates an archive in `target/`. Linux build hosts need a C compiler, pkg-config and OpenSSL development headers. SQLite is bundled.
 
 ## First audit
 

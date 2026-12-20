@@ -1,0 +1,20 @@
+[tools]
+rust = { version = "1.97.1", components = "rustfmt,clippy" }
+
+[tasks.check]
+run = [
+  "cargo fmt --check",
+  "cargo clippy --locked --all-targets -- -D warnings",
+  "cargo test --locked",
+]
+
+[tasks.build]
+run = "cargo build --locked --release"
+
+[tasks.package]
+depends = ["build"]
+run = [
+  "target/release/gossamer check --offline README.md docs",
+  "target/release/gossamer rules --plugin aeo",
+  "tar -czf target/gossamer.tar.gz -C target/release gossamer",
+]

@@ -11,25 +11,26 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: rustup update stable --no-self-update
-      - run: cargo +stable fmt --check
-      - run: cargo +stable clippy --locked --all-targets -- -D warnings
-      - run: cargo +stable test --locked
-      - run: cargo +stable build --locked --release
-      - name: Smoke-test CLI and package Linux binary
-        run: |
-          target/release/gossamer check --offline README.md docs
-          target/release/gossamer rules
-          version=$(target/release/gossamer --version | cut -d' ' -f2)
-          tar -C target/release -czf "$PWD/gossamer_${version}_linux_amd64.tar.gz" gossamer
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5
+        with:
+          version: 2026.11.16
+      - run: mise run check
+      - run: mise run package
       - uses: actions/upload-artifact@v6
         with:
-          name: gossamer-linux-amd64
-          path: gossamer_*_linux_amd64.tar.gz
+          name: gossamer-linux-${{ matrix.arch }}
+          path: target/gossamer.tar.gz
           if-no-files-found: error
