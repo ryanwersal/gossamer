@@ -1,0 +1,280 @@
+use crate::Response;
+use anyhow::{Result, bail, ensure};
+use reqwest::{Client, redirect::Policy};
+use serde::Deserialize;
+use std::time::Duration;
+use tokio::{
+    sync::Mutex,
+    time::{Instant, sleep, sleep_until},
+};
+use url::Url;
+
+#[derive(Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct Crawl {
+    pub url: Option<Url>,
+    pub concurrency: usize,
+    pub requests_per_second: usize,
+    pub max_urls: usize,
+    pub max_bytes: usize,
+    pub timeout_secs: u64,
+    pub retries: usize,
+    pub user_agent: String,
+    pub exclude: Vec<String>,
+    pub include: Vec<String>,
+    pub sitemaps: Vec<String>,
+    pub production_origin: Option<Url>,
+    pub robots: bool,
+    pub assets: bool,
+    pub render: String,
+    pub render_paths: Vec<String>,
+    pub render_limit: usize,
+    pub render_concurrency: usize,
+    pub render_timeout_secs: u64,
+}
+impl Default for Crawl {
+    fn default() -> Self {
+        Self {
+            url: None,
+            concurrency: 16,
+            requests_per_second: 10,
+            max_urls: 25000,
+            max_bytes: 8 * 1024 * 1024,
+            timeout_secs: 20,
+            retries: 2,
+            user_agent: format!("Gossamer/{}", env!("CARGO_PKG_VERSION")),
+            exclude: vec![],
+            include: vec![],
+            sitemaps: vec![],
+            production_origin: None,
+            robots: true,
+            assets: true,
+            render: "off".into(),
+            render_paths: vec![],
+            render_limit: 10,
+            render_concurrency: 2,
+            render_timeout_secs: 10,
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Auth {
+    pub basic: Option<Basic>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Basic {
+    pub username_env: String,
+    pub password_env: String,
+}
+
+impl Basic {
+    pub fn read(&self) -> Result<(String, String)> {
+        use anyhow::Context;
+        let get = |key: &str| {
+            std::env::var(key).with_context(|| format!("missing authentication variable {key}"))
+        };
+        Ok((get(&self.username_env)?, get(&self.password_env)?))
+    }
+}
+pub struct Http {
+    client: Client,
+    root: Url,
+    pub auth: Option<(String, String)>,
+    next: Mutex<Instant>,
+    interval: Duration,
+    max_bytes: usize,
+    retries: usize,
+}
+
+pub struct Download {
+    pub response: Response,
+    pub body: String,
+}
+
+pub fn safe(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+impl Http {
+    pub fn new(root: &Url, c: &Crawl, auth: &Auth) -> Result<Self> {
+        ensure!(safe(root), "expected an HTTP(S) URL without credentials");
+        ensure!(
+            c.requests_per_second > 0
+                && c.concurrency > 0
+                && c.max_urls > 0
+                && c.max_bytes > 0
+                && c.timeout_secs > 0,
+            "crawl limits must be positive"
+        );
+        ensure!(
+            auth.basic.is_none()
+                || root.scheme() == "https"
+                || matches!(root.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+            "Basic auth requires HTTPS or loopback"
+        );
+        let client = Client::builder()
+            .user_agent(&c.user_agent)
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(c.timeout_secs))
+            .pool_max_idle_per_host(c.concurrency)
+            .build()?;
+        Ok(Self {
+            client,
+            root: root.clone(),
+            auth: auth.basic.as_ref().map(Basic::read).transpose()?,
+            next: Mutex::new(Instant::now()),
+            interval: Duration::from_secs_f64(1.0 / c.requests_per_second as f64),
+            max_bytes: c.max_bytes,
+            retries: c.retries,
+        })
+    }
+    async fn request(&self, url: &Url) -> Result<reqwest::Response> {
+        ensure!(
+            safe(url) && url.origin() == self.root.origin(),
+            "out-of-scope URL"
+        );
+        for attempt in 0..=self.retries {
+            {
+                let mut next = self.next.lock().await;
+                sleep_until(*next).await;
+                *next = Instant::now() + self.interval;
+            }
+            let mut request = self.client.get(url.clone());
+            if let Some((u, p)) = &self.auth {
+                request = request.basic_auth(u, Some(p));
+            }
+            let delay = Duration::from_millis(500 << attempt.min(5));
+            match request.send().await {
+                Ok(r)
+                    if matches!(r.status().as_u16(), 429 | 502 | 503 | 504)
+                        && attempt < self.retries =>
+                {
+                    let wait = match r.headers().get("retry-after") {
+                        Some(h) => match h.to_str()?.parse::<u64>() {
+                            Ok(n) if n <= 60 => Duration::from_secs(n),
+                            _ => return Ok(r),
+                        },
+                        None => delay,
+                    };
+                    let mut next = self.next.lock().await;
+                    *next = (*next).max(Instant::now() + wait);
+                }
+                Err(_) if attempt < self.retries => sleep(delay).await,
+                other => return Ok(other?),
+            }
+        }
+        unreachable!()
+    }
+    pub async fn fetch(&self, url: &Url, document: bool) -> Download {
+        let mut response = Response::default();
+        let started = Instant::now();
+        let result: Result<String> = async {
+            let mut r = self.request(url).await?;
+            response.status = r.status().as_u16();
+            for (k, v) in r.headers() {
+                if matches!(
+                    k.as_str(),
+                    "set-cookie" | "authorization" | "proxy-authorization" | "authentication-info"
+                ) {
+                    continue;
+                }
+                if let Ok(v) = v.to_str() {
+                    response
+                        .headers
+                        .entry(k.to_string())
+                        .and_modify(|s| {
+                            s.push_str(", ");
+                            s.push_str(v)
+                        })
+                        .or_insert_with(|| v.to_owned());
+                }
+            }
+            if r.status().is_redirection() {
+                response.location = response
+                    .headers
+                    .get("location")
+                    .and_then(|s| url.join(s).ok())
+                    .filter(safe);
+            }
+            response.bytes = r.content_length().unwrap_or_default() as usize;
+            if !r.status().is_success() || (!document && !is_html(&response)) {
+                return Ok(String::new());
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = r.chunk().await? {
+                if body.len() + chunk.len() > self.max_bytes {
+                    bail!("response exceeds {} bytes", self.max_bytes)
+                }
+                body.extend_from_slice(&chunk);
+            }
+            response.bytes = body.len();
+            Ok(String::from_utf8_lossy(&body).into_owned())
+        }
+        .await;
+        response.elapsed_ms = started.elapsed().as_millis() as u64;
+        let body = result.unwrap_or_else(|e| {
+            response.error = Some(e.to_string());
+            String::new()
+        });
+        Download { response, body }
+    }
+}
+
+pub fn is_html(r: &Response) -> bool {
+    r.headers.get("content-type").is_some_and(|s| {
+        matches!(
+            s.split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "text/html" | "application/xhtml+xml"
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    #[tokio::test]
+    async fn basic_auth_never_follows_redirects_to_other_origins() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let mut http = Http::new(&root, &Crawl::default(), &Auth::default()).unwrap();
+        http.auth = Some(("demo".into(), "test".into()));
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 4096];
+            let n = stream.read(&mut buf).await.unwrap();
+            assert!(
+                String::from_utf8_lossy(&buf[..n])
+                    .to_lowercase()
+                    .contains("authorization: basic ")
+            );
+            stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: https://example.com/\r\nSet-Cookie: sid=test\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+        });
+        let r = http.fetch(&root, false).await.response;
+        server.await.unwrap();
+        assert_eq!(r.status, 302);
+        assert!(!r.headers.contains_key("set-cookie"));
+        assert_eq!(
+            http.fetch(&r.location.unwrap(), false)
+                .await
+                .response
+                .error
+                .as_deref(),
+            Some("out-of-scope URL")
+        );
+    }
+}
