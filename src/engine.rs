@@ -64,7 +64,10 @@ pub fn rules() -> Vec<Rule> {
         discovery::RULES,
         snippet::RULES,
     ]
-    .concat()
+    .iter()
+    .flat_map(|r| r.iter().copied())
+    .chain(checks::CHECKS.iter().map(|c| c.rule))
+    .collect()
 }
 
 pub struct Audit {
@@ -129,6 +132,7 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
     {
         links = css::stylesheet(url, body);
     }
+    checks::analyze(url, &response, &policy.options, &mut issues);
     Analysis {
         response,
         issues,
