@@ -26,3 +26,12 @@ run = [
   "cargo llvm-cov --locked --html",
   "cargo llvm-cov report --fail-under-lines 90",
 ]
+
+[tasks.bench]
+description = "Benchmark the release CLI, optionally against a --baseline binary"
+depends = ["build"]
+tools = { python = "3.14.6" }
+run = [
+  "python -B -m unittest discover -s tools",
+  "python tools/perf.py",
+]

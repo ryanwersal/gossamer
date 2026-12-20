@@ -41,6 +41,23 @@ Use `mise run check` for formatting, Clippy and tests. `mise run build` compiles
 
 Run `mise run coverage` for a clean LLVM report in `target/llvm-cov/html/index.html`. CI publishes the report and requires 90% line coverage. This metric includes Rust unit tests inside source files. Integration test files and the optional JavaScript helper are excluded.
 
+## Performance
+
+Run `mise run bench` for a release benchmark. To compare a change, save a reference binary before rebuilding.
+
+```sh
+mise run build
+cp target/release/gossamer target/reference-gossamer
+# Make the change, then run both versions on the same machine.
+mise run bench --baseline target/reference-gossamer
+```
+
+The benchmark generates 256 HTML pages and 16,640 links in a temporary directory. It measures a loopback crawl, offline lint of one shared SQLite capture, and local link checking. No staging credentials or browser are needed. Every sample must find the expected broken fragments. The crawl and lint must also report the expected title and answer visibility findings.
+
+Each workload gets one warm-up per binary and ten measured runs. The order alternates within pairs. Timing includes process startup and JSON output. Fixture setup and result validation happen outside the timed section.
+
+[CI](.github/workflows/quality.yml) builds the pull request base or previous main commit on the same Linux runner. Manual runs compare with v0.1.0. Lint and local links each fail if the median paired time ratio exceeds 1.15 and the candidate is slower in at least nine pairs. Crawl timing is advisory because HTTP pacing and scheduling can dominate. Keep the raw samples in `target/perf.json` or download the `performance` artifact to investigate a change. Recheck a stable release periodically to catch cumulative drift.
+
 ## First audit
 
 ```sh
