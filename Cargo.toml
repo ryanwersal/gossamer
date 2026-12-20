@@ -8,6 +8,7 @@ repository = "https://github.com/ryanwersal/gossamer"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+cssparser = "0.36"
 futures = "0.3"
 globset = "0.4"
 percent-encoding = "2"
