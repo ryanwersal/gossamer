@@ -7,7 +7,7 @@ Run `access::analyze` once per origin with its robots.txt body and crawl results
 Set `agents` under the full rule ID in the options map. Keys match tokens case-insensitively. Each entry replaces one default. The example opts into a training restriction and a separate Google product restriction while disabling one user-fetch check.
 
 ```toml
-["aeo.access".agents]
+[rules."aeo.access".agents]
 GPTBot = "block"
 Google-Extended = "block"
 ChatGPT-User = "ignore"

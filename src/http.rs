@@ -23,6 +23,7 @@ pub struct Crawl {
     pub exclude: Vec<String>,
     pub include: Vec<String>,
     pub sitemaps: Vec<String>,
+    pub seeds: Vec<String>,
     pub production_origin: Option<Url>,
     pub robots: bool,
     pub assets: bool,
@@ -46,6 +47,7 @@ impl Default for Crawl {
             exclude: vec![],
             include: vec![],
             sitemaps: vec![],
+            seeds: vec![],
             production_origin: None,
             robots: true,
             assets: true,
@@ -215,10 +217,9 @@ impl Http {
             if !r.status().is_success()
                 || (!document
                     && !is_html(&response)
-                    && !response
-                        .headers
-                        .get("content-type")
-                        .is_some_and(|s| s.starts_with("text/css")))
+                    && !response.headers.get("content-type").is_some_and(|s| {
+                        s.starts_with("text/css") || s.starts_with("text/markdown")
+                    }))
             {
                 return Ok(Vec::new());
             }

@@ -57,6 +57,9 @@ pub fn rules() -> Vec<Rule> {
     [
         RULES,
         citations::RULES,
+        access::RULES,
+        answers::RULES,
+        markdown::RULES,
         page::RULES,
         quality::RULES,
         geo::RULES,
@@ -80,12 +83,28 @@ pub struct Audit {
     pub rendered: usize,
     sources: Vec<(String, Url)>,
     robots: String,
-    llms: Option<String>,
+    markdown: BTreeMap<Url, String>,
+    production: Option<Url>,
 }
 struct Analysis {
     response: Response,
     issues: Vec<Finding>,
     links: Vec<Link>,
+}
+
+fn markdown_body(url: &Url, file: &Download) -> bool {
+    let path = url.path();
+    file.response.status == 200
+        && file.response.error.is_none()
+        && (path.ends_with("/llms.txt")
+            || path.ends_with("/llms-full.txt")
+            || path.ends_with(".md")
+            || path.ends_with(".markdown")
+            || file
+                .response
+                .headers
+                .get("content-type")
+                .is_some_and(|s| s.starts_with("text/markdown")))
 }
 
 fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis {
@@ -129,6 +148,7 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
         issues.append(&mut findings);
         issues.extend(snippet::analyze(url, &page, &policy.options));
         policy.check(url, &html, &mut issues);
+        issues.extend(answers::analyze(url, &html, &response, &policy.options));
         issues.extend(quality::analyze(url, &html, &policy.options));
         response.page = Some(page);
     } else if response
@@ -137,6 +157,9 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
         .is_some_and(|s| s.starts_with("text/css"))
     {
         links = css::stylesheet(url, body);
+    }
+    if markdown_body(url, file) {
+        links.extend(markdown::links(url, body));
     }
     checks::analyze(url, &response, &policy.options, &mut issues);
     Analysis {
@@ -278,7 +301,8 @@ impl Audit {
             rendered: 0,
             sources: vec![],
             robots,
-            llms: None,
+            markdown: BTreeMap::new(),
+            production: capture.production_origin,
         };
         db.visit(|url, file, rendered| {
             let mut result = analyze(&url, &file, &file.body, policy);
@@ -286,8 +310,8 @@ impl Audit {
                 audit.rendered += 1;
                 result.rendered(&url, analyze(&url, &file, &dom, policy));
             }
-            if url.path() == "/llms.txt" && url.query().is_none() && file.response.status == 200 {
-                audit.llms = Some(file.body)
+            if markdown_body(&url, &file) {
+                audit.markdown.insert(url.clone(), file.body);
             }
             audit.record(url, result, &scope, c);
         })?;
@@ -297,6 +321,21 @@ impl Audit {
     pub async fn finish(&mut self, policy: &Policy, links: &links::Config) -> Result<()> {
         self.findings
             .extend(graph::analyze(&self.root, &self.site, &policy.options));
+        self.findings.extend(access::analyze(
+            &self.root,
+            &self.robots,
+            &self.site,
+            &policy.options,
+        ));
+        for (url, body) in &self.markdown {
+            self.findings.extend(markdown::analyze(
+                url,
+                body,
+                &self.site,
+                &policy.options,
+                self.production.as_ref(),
+            ));
+        }
         let checked = self
             .site
             .responses
@@ -305,7 +344,9 @@ impl Audit {
             geo::analyze(
                 &self.root,
                 &self.robots,
-                self.llms.as_deref(),
+                self.markdown
+                    .get(&self.root.join("/llms.txt")?)
+                    .map(String::as_str),
                 &policy.options,
             )
             .into_iter()
@@ -340,6 +381,9 @@ pub async fn crawl(
         .map(|p| Snapshot::create(p, &root, &sitemap, &findings))
         .transpose()?;
     let mut todo = VecDeque::from([root.clone()]);
+    for seed in &c.seeds {
+        todo.push_back(scope.map(&root.join(seed)?));
+    }
     todo.extend(sitemap.iter().cloned());
     let mut audit = Audit {
         root: root.clone(),
@@ -351,7 +395,8 @@ pub async fn crawl(
         rendered: 0,
         sources: vec![],
         robots: scope.robots.clone(),
-        llms: None,
+        markdown: BTreeMap::new(),
+        production: c.production_origin.clone(),
     };
     let mut seen = HashSet::new();
     let permits = Semaphore::new(c.render_concurrency);
@@ -361,7 +406,14 @@ pub async fn crawl(
         let policy = policy.clone();
         let (http, paths, permits, renders, scope) = (&http, &paths, &permits, &renders, &scope);
         async move {
-            let file = http.fetch(&url, url.path() == "/llms.txt").await;
+            let file = http
+                .fetch(
+                    &url,
+                    ["/llms.txt", "/llms-full.txt", ".md", ".markdown"]
+                        .iter()
+                        .any(|s| url.path().ends_with(s)),
+                )
+                .await;
             let (url, file, policy, mut result) = tokio::task::spawn_blocking(move || {
                 let result = analyze(&url, &file, &file.body, &policy);
                 (url, file, policy, result)
@@ -460,8 +512,8 @@ pub async fn crawl(
             db.save(&url, &file, rendered.as_deref())?
         }
         audit.rendered += usize::from(rendered.is_some());
-        if url.path() == "/llms.txt" && url.query().is_none() && file.response.status == 200 {
-            audit.llms = Some(file.body)
+        if markdown_body(&url, &file) {
+            audit.markdown.insert(url.clone(), file.body);
         }
         let urls = audit.record(url, result, &scope, c);
         if !capped {
