@@ -83,7 +83,7 @@ impl Basic {
 pub struct Http {
     client: Client,
     root: Url,
-    pub auth: Option<(String, String)>,
+    auth: Option<(String, String)>,
     next: Mutex<Instant>,
     interval: Duration,
     max_bytes: usize,
@@ -172,9 +172,15 @@ impl Http {
         unreachable!()
     }
     pub async fn fetch(&self, url: &Url, document: bool) -> Download {
+        let (response, bytes) = self.download(url, document).await;
+        let body = String::from_utf8(bytes)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        Download { response, body }
+    }
+    pub async fn download(&self, url: &Url, document: bool) -> (Response, Vec<u8>) {
         let mut response = Response::default();
         let started = Instant::now();
-        let result: Result<String> = async {
+        let result: Result<Vec<u8>> = async {
             let mut r = self.request(url).await?;
             response.status = r.status().as_u16();
             for (k, v) in r.headers() {
@@ -214,7 +220,7 @@ impl Http {
                         .get("content-type")
                         .is_some_and(|s| s.starts_with("text/css")))
             {
-                return Ok(String::new());
+                return Ok(Vec::new());
             }
             let mut body = Vec::new();
             while let Some(chunk) = r.chunk().await? {
@@ -224,15 +230,15 @@ impl Http {
                 body.extend_from_slice(&chunk);
             }
             response.bytes = body.len();
-            Ok(String::from_utf8_lossy(&body).into_owned())
+            Ok(body)
         }
         .await;
         response.elapsed_ms = started.elapsed().as_millis() as u64;
         let body = result.unwrap_or_else(|e| {
             response.error = Some(e.to_string());
-            String::new()
+            Vec::new()
         });
-        Download { response, body }
+        (response, body)
     }
 }
 

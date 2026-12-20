@@ -15,7 +15,7 @@ export NODE_PATH="$prefix/node_modules"
 Keep NODE_PATH absolute and exported when running the scanner. Chromium must
 support sandboxed execution under your account. To test the setup locally, run
 `cargo test --offline -j 3 render::tests::local_browser -- --ignored`.
-The test serves synthetic pages on loopback.
+The test supplies synthetic responses in memory and checks a loopback listener for unexpected traffic.
 
 Use `render::candidate` to identify sparse pages containing script tags.
 Call `render::render` only within the scan's page and concurrency budgets.
@@ -24,16 +24,22 @@ the rendered DOM. Each call launches a fresh sandboxed Chromium, waits
 500 ms after DOMContentLoaded and returns serialized HTML. Startup and
 shutdown count toward the timeout, capped at 60 seconds.
 
-The helper accepts HTTP(S) URLs without embedded credentials. It fetches
-only GET requests for documents, scripts, stylesheets and fetch/XHR on the
-exact input origin (scheme, host and port). Optional Basic credentials go
-over stdin and are attached by the helper only to those requests. Use HTTPS
-for real credentials. Only render trusted target origins since page scripts
-can trigger authenticated GETs there. Browser networking uses a disabled
-proxy destination, and service workers and WebSockets are blocked.
+Call `render::render(&url, timeout_secs, fetch)` with an async GET callback
+taking an owned URL and returning a status code, response headers and
+decoded body bytes. Reuse the original HTML for the initial request.
+Apply the crawl's path and robots rules, rate limit, scoped authentication
+and streaming byte limit in Rust. Disable redirects in the HTTP client.
+A callback error or non-2xx status aborts that request.
+
+Only HTTP(S) documents, scripts, stylesheets and fetch/XHR requests on the
+exact input origin (scheme, host and port) reach the callback. The helper
+receives no auth parameters. It starts with an allowlist of runtime paths
+and temporary directories. Chromium uses a disabled proxy destination,
+and service workers and WebSockets are blocked.
 
 Redirects, cookies, third-party scripts, images, fonts and media are skipped.
 Pages relying on those resources or slow hydration may be incomplete.
-The helper allows up to 100 requests, 8 MiB per decoded response, 32 MiB
-total decoded data and 8 MiB of output HTML. These limits do not cap
-Chromium's memory usage.
+Each render allows up to 100 requests with six concurrent callback futures.
+The broker forwards up to 8 MiB per response and 32 MiB total, and accepts
+up to 8 MiB of output HTML. These limits do not cap Chromium's memory usage
+or bytes already fetched by the callback.

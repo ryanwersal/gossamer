@@ -168,8 +168,17 @@ impl Analysis {
             }
         }
         self.issues.extend(other.issues);
-        if other.response.page.is_some() {
-            self.response.page = other.response.page;
+        if let (Some(raw), Some(mut dom)) = (&mut self.response.page, other.response.page) {
+            if dom.words > 0 || raw.words == 0 {
+                std::mem::swap(raw, &mut dom);
+            }
+            let known: HashSet<_> = raw.links.iter().map(|l| (&l.url, &l.kind)).collect();
+            let additional: Vec<_> = dom
+                .links
+                .into_iter()
+                .filter(|l| !known.contains(&(&l.url, &l.kind)))
+                .collect();
+            raw.links.extend(additional);
         }
     }
 }
@@ -323,7 +332,7 @@ pub async fn crawl(
     let mut inflight = FuturesUnordered::new();
     let worker = |url: Url| {
         let policy = policy.clone();
-        let (http, paths, permits, renders) = (&http, &paths, &permits, &renders);
+        let (http, paths, permits, renders, scope) = (&http, &paths, &permits, &renders, &scope);
         async move {
             let file = http.fetch(&url, false).await;
             let (url, file, policy, mut result) = tokio::task::spawn_blocking(move || {
@@ -331,7 +340,7 @@ pub async fn crawl(
                 (url, file, policy, result)
             })
             .await?;
-            let mut rendered = None;
+            let rendered = None;
             if c.render != "off"
                 && result.response.page.as_ref().is_some_and(|p| {
                     c.render == "always"
@@ -340,12 +349,37 @@ pub async fn crawl(
                 })
             {
                 if renders.fetch_add(1, Ordering::Relaxed) < c.render_limit {
-                    let _permit = permits.acquire().await?;
-                    let auth = http.auth.as_ref().map(|(u, p)| (u.as_str(), p.as_str()));
-                    match render::render(&url, auth, c.render_timeout_secs).await {
+                    let permit = permits.acquire().await?;
+                    let rendered_page = render::render(&url, c.render_timeout_secs, |target| {
+                        let (url, file) = (&url, &file);
+                        async move {
+                            ensure!(
+                                scope.matches(&target) && scope.allowed(&target),
+                                "out-of-scope render resource"
+                            );
+                            if target == *url {
+                                return Ok((
+                                    file.response.status,
+                                    file.response.headers.clone(),
+                                    file.body.as_bytes().to_vec(),
+                                ));
+                            }
+                            let (r, bytes) = http.download(&target, true).await;
+                            ensure!(r.error.is_none(), "render subresource failed");
+                            Ok((r.status, r.headers, bytes))
+                        }
+                    })
+                    .await;
+                    drop(permit);
+                    match rendered_page {
                         Ok(dom) => {
-                            result.rendered(&url, analyze(&url, &file, &dom, &policy));
-                            rendered = Some(dom)
+                            return Ok::<_, anyhow::Error>(
+                                tokio::task::spawn_blocking(move || {
+                                    result.rendered(&url, analyze(&url, &file, &dom, &policy));
+                                    (url, file, result, Some(dom))
+                                })
+                                .await?,
+                            );
                         }
                         Err(e) => result.issues.push(Finding::new(&url, "render.failed", e)),
                     }
