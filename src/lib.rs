@@ -90,6 +90,7 @@ pub mod graph;
 pub mod http;
 pub mod links;
 pub mod local;
+pub mod markdown;
 pub mod meta;
 pub mod page;
 pub mod quality;
