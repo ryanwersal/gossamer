@@ -57,6 +57,8 @@ pub fn rules() -> Vec<Rule> {
     [
         RULES,
         page::RULES,
+        quality::RULES,
+        geo::RULES,
         meta::RULES,
         graph::RULES,
         links::RULES,
@@ -76,6 +78,8 @@ pub struct Audit {
     pub findings: Vec<Finding>,
     pub rendered: usize,
     sources: Vec<(String, Url)>,
+    robots: String,
+    llms: Option<String>,
 }
 struct Analysis {
     response: Response,
@@ -124,6 +128,7 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
         issues.append(&mut findings);
         issues.extend(snippet::analyze(url, &page, &policy.options));
         policy.check(url, &html, &mut issues);
+        issues.extend(quality::analyze(url, &html, &policy.options));
         response.page = Some(page);
     } else if response
         .headers
@@ -257,7 +262,7 @@ impl Audit {
     pub fn replay(path: &Path, c: &Crawl, policy: &Policy) -> Result<Self> {
         let db = Snapshot::open(path)?;
         let (root, sitemap, mut findings) = db.metadata()?;
-        let (origin, runtime) = db.capture()?;
+        let (origin, runtime, robots) = db.capture()?;
         findings.extend(runtime);
         let mut capture = c.clone();
         capture.production_origin = origin;
@@ -271,12 +276,17 @@ impl Audit {
             findings,
             rendered: 0,
             sources: vec![],
+            robots,
+            llms: None,
         };
         db.visit(|url, file, rendered| {
             let mut result = analyze(&url, &file, &file.body, policy);
             if let Some(dom) = rendered {
                 audit.rendered += 1;
                 result.rendered(&url, analyze(&url, &file, &dom, policy));
+            }
+            if url.path() == "/llms.txt" && url.query().is_none() && file.response.status == 200 {
+                audit.llms = Some(file.body)
             }
             audit.record(url, result, &scope, c);
         })?;
@@ -286,6 +296,20 @@ impl Audit {
     pub async fn finish(&mut self, policy: &Policy, links: &links::Config) -> Result<()> {
         self.findings
             .extend(graph::analyze(&self.root, &self.site, &policy.options));
+        let checked = self
+            .site
+            .responses
+            .contains_key(&self.root.join("/llms.txt")?);
+        self.findings.extend(
+            geo::analyze(
+                &self.root,
+                &self.robots,
+                self.llms.as_deref(),
+                &policy.options,
+            )
+            .into_iter()
+            .filter(|f| checked || f.rule != "geo.llms-missing"),
+        );
         let sources = std::mem::take(&mut self.sources);
         self.findings
             .extend(links::check_crawl(sources, &self.site, links, &self.root).await?);
@@ -325,6 +349,8 @@ pub async fn crawl(
         findings,
         rendered: 0,
         sources: vec![],
+        robots: scope.robots.clone(),
+        llms: None,
     };
     let mut seen = HashSet::new();
     let permits = Semaphore::new(c.render_concurrency);
@@ -334,7 +360,7 @@ pub async fn crawl(
         let policy = policy.clone();
         let (http, paths, permits, renders, scope) = (&http, &paths, &permits, &renders, &scope);
         async move {
-            let file = http.fetch(&url, false).await;
+            let file = http.fetch(&url, url.path() == "/llms.txt").await;
             let (url, file, policy, mut result) = tokio::task::spawn_blocking(move || {
                 let result = analyze(&url, &file, &file.body, &policy);
                 (url, file, policy, result)
@@ -433,6 +459,9 @@ pub async fn crawl(
             db.save(&url, &file, rendered.as_deref())?
         }
         audit.rendered += usize::from(rendered.is_some());
+        if url.path() == "/llms.txt" && url.query().is_none() && file.response.status == 200 {
+            audit.llms = Some(file.body)
+        }
         let urls = audit.record(url, result, &scope, c);
         if !capped {
             todo.extend(urls.into_iter().filter(|u| !seen.contains(u)));
@@ -442,7 +471,7 @@ pub async fn crawl(
         }
     }
     if let Some(db) = db {
-        db.finish(c.production_origin.as_ref(), &audit.findings)?
+        db.finish(c.production_origin.as_ref(), &scope.robots, &audit.findings)?
     }
     Ok(audit)
 }

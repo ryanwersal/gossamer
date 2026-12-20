@@ -49,7 +49,8 @@ pub struct Scope {
     production: Option<Url>,
     include: GlobSet,
     exclude: GlobSet,
-    robots: String,
+    pub robots: String,
+    respect_robots: bool,
     agent: String,
 }
 
@@ -61,6 +62,7 @@ impl Scope {
             include: patterns(&c.include)?,
             exclude: patterns(&c.exclude)?,
             robots: String::new(),
+            respect_robots: c.robots,
             agent: c
                 .user_agent
                 .split('/')
@@ -91,7 +93,8 @@ impl Scope {
             && !self.exclude.is_match(url.path())
     }
     pub fn allowed(&self, url: &Url) -> bool {
-        self.robots.is_empty()
+        !self.respect_robots
+            || self.robots.is_empty()
             || robotstxt::DefaultMatcher::default().one_agent_allowed_by_robots(
                 &self.robots,
                 &self.agent,
@@ -117,7 +120,7 @@ impl Scope {
                 !c.robots || (400..500).contains(&status) && status != 429,
                 "robots.txt unavailable (HTTP {status})"
             );
-        } else if c.robots {
+        } else {
             self.robots = file.body.clone()
         }
         let mut maps = VecDeque::new();

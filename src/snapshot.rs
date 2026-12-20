@@ -39,7 +39,7 @@ impl Snapshot {
             ])?;
         Ok(())
     }
-    pub fn finish(self, production: Option<&Url>, issues: &[Finding]) -> Result<()> {
+    pub fn finish(self, production: Option<&Url>, robots: &str, issues: &[Finding]) -> Result<()> {
         let runtime: Vec<_> = issues
             .iter()
             .filter(|f| {
@@ -50,13 +50,14 @@ impl Snapshot {
             })
             .collect();
         self.0.execute_batch(
-            "CREATE TABLE IF NOT EXISTS capture(origin TEXT, runtime TEXT); DELETE FROM capture;",
+            "CREATE TABLE IF NOT EXISTS capture(origin TEXT, runtime TEXT, robots TEXT); DELETE FROM capture;",
         )?;
         self.0.execute(
-            "INSERT INTO capture VALUES(?,?)",
+            "INSERT INTO capture VALUES(?,?,?)",
             params![
                 production.map(Url::as_str),
-                serde_json::to_string(&runtime)?
+                serde_json::to_string(&runtime)?,
+                robots
             ],
         )?;
         self.0.execute_batch("COMMIT")?;
@@ -68,15 +69,16 @@ impl Snapshot {
             OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?))
     }
-    pub fn capture(&self) -> Result<(Option<Url>, Vec<Finding>)> {
-        let (origin, runtime): (Option<String>, String) =
+    pub fn capture(&self) -> Result<(Option<Url>, Vec<Finding>, String)> {
+        let (origin, runtime, robots): (Option<String>, String, String) =
             self.0
-                .query_row("SELECT origin,runtime FROM capture", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
+                .query_row("SELECT origin,runtime,robots FROM capture", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                 })?;
         Ok((
             origin.map(|s| Url::parse(&s)).transpose()?,
             serde_json::from_str(&runtime)?,
+            robots,
         ))
     }
     pub fn metadata(&self) -> Result<(Url, BTreeSet<Url>, Vec<Finding>)> {

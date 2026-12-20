@@ -9,7 +9,7 @@ Call `geo::analyze` with the site root, robots.txt text and optional llms.txt te
 The following tables show the defaults. Set `agents` to replace the list or use an empty array to skip bot checks. The byte threshold excludes a leading UTF-8 byte order mark.
 
 ```toml
-["geo.bot-blocked"]
+[rules."geo.bot-blocked"]
 agents = [
   "GPTBot", "OAI-SearchBot", "ChatGPT-User",
   "ClaudeBot", "Claude-SearchBot", "Claude-User",
@@ -17,7 +17,7 @@ agents = [
   "CCBot", "Applebot-Extended", "Amazonbot"
 ]
 
-["geo.llms-large"]
+[rules."geo.llms-large"]
 max = 100000
 ```
 
