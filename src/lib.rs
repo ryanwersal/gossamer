@@ -83,3 +83,4 @@ pub mod http;
 pub mod local;
 pub mod render;
 pub mod report;
+pub mod snapshot;
