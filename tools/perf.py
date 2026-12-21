@@ -35,6 +35,11 @@ def page(i):
     ).encode()
 
 
+class FixtureServer(HTTPServer):
+    # Python's default backlog of five cannot admit all eight concurrent requests.
+    request_queue_size = 64
+
+
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.requests[self.path] += 1
@@ -188,7 +193,7 @@ def main():
             parser.error("save the baseline outside target/release before rebuilding")
     with (
         tempfile.TemporaryDirectory() as temp,
-        HTTPServer(("127.0.0.1", 0), Fixture) as server,
+        FixtureServer(("127.0.0.1", 0), Fixture) as server,
     ):
         results = benchmark(Path(temp), server, binaries)
     report = {
