@@ -10,10 +10,7 @@ use futures::{StreamExt, stream::FuturesOrdered};
 use std::{
     collections::{HashSet, VecDeque},
     path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
 };
 use tokio::sync::Semaphore;
 
@@ -401,6 +398,129 @@ impl Audit {
     }
 }
 
+struct Document {
+    url: Url,
+    file: Download,
+    result: Analysis,
+    rendered: Option<String>,
+}
+
+impl Document {
+    fn reserve_render(
+        &mut self,
+        c: &Crawl,
+        paths: &globset::GlobSet,
+        remaining: &mut usize,
+    ) -> bool {
+        let Some(page) = &self.result.response.page else {
+            return false;
+        };
+        let candidate = match c.render.as_str() {
+            "always" => true,
+            "auto" => paths.is_match(self.url.path()) || render::candidate(page, &self.file.body),
+            _ => false,
+        };
+        if !candidate {
+            return false;
+        }
+        if *remaining == 0 {
+            self.result
+                .issues
+                .push(Finding::new(&self.url, "render.limit", c.render_limit));
+            return false;
+        }
+        *remaining -= 1;
+        true
+    }
+}
+
+struct Worker<'a> {
+    http: Http,
+    scope: &'a Scope,
+    config: &'a Crawl,
+    policy: &'a Arc<Policy>,
+    permits: Semaphore,
+}
+
+impl Worker<'_> {
+    async fn fetch(&self, url: Url, alternate: bool) -> Result<Document> {
+        let file = if alternate {
+            self.http.fetch_markdown(&url).await
+        } else {
+            let markdown = self.policy.plugin_enabled(aeo::NAME) && aeo::markdown_path(&url);
+            self.http.fetch(&url, markdown).await
+        };
+        let policy = Arc::clone(self.policy);
+        Ok(tokio::task::spawn_blocking(move || {
+            let result = analyze(&url, &file, &file.body, &policy);
+            Document {
+                url,
+                file,
+                result,
+                rendered: None,
+            }
+        })
+        .await?)
+    }
+
+    async fn resource(
+        &self,
+        doc: &Document,
+        target: Url,
+    ) -> Result<(u16, BTreeMap<String, String>, Vec<u8>)> {
+        ensure!(
+            self.scope.matches(&target) && self.scope.allowed(&target),
+            "out-of-scope render resource"
+        );
+        if target == doc.url {
+            let file = &doc.file;
+            return Ok((
+                file.response.status,
+                file.response.headers.clone(),
+                file.body.as_bytes().to_vec(),
+            ));
+        }
+        let (r, bytes) = self.http.download(&target, true).await;
+        ensure!(r.error.is_none(), "render subresource failed");
+        Ok((r.status, r.headers, bytes))
+    }
+
+    async fn finish(&self, mut doc: Document, render: bool) -> Result<Document> {
+        if !render {
+            return Ok(doc);
+        }
+        let permit = self.permits.acquire().await?;
+        let rendered = render::render_when(
+            &doc.url,
+            self.config.render_timeout_secs,
+            self.config.render_ready.as_deref(),
+            |target| self.resource(&doc, target),
+        )
+        .await;
+        drop(permit);
+        let issue = match rendered {
+            Ok(Some(dom)) => {
+                let policy = Arc::clone(self.policy);
+                return Ok(tokio::task::spawn_blocking(move || {
+                    doc.result
+                        .rendered(&doc.url, analyze(&doc.url, &doc.file, &dom, &policy));
+                    doc.rendered = Some(dom);
+                    doc
+                })
+                .await?);
+            }
+            Ok(None) => Finding::new(
+                &doc.url,
+                "render.inconclusive",
+                "Readiness deadline expired. Kept the original HTML.",
+            ),
+            Err(e) => Finding::new(&doc.url, "render.failed", e),
+        };
+        doc.result.issues.push(issue);
+        Ok(doc)
+    }
+}
+
 pub async fn crawl(
     mut root: Url,
     c: &Crawl,
@@ -413,7 +533,8 @@ pub async fn crawl(
     let mut scope = Scope::new(&root, c)?;
     let paths = patterns(&c.render_paths)?;
     ensure!(
-        matches!(c.render.as_str(), "off" | "auto" | "always") && c.render_concurrency > 0,
+        matches!(c.render.as_str(), "off" | "auto" | "always")
+            && (1..=Semaphore::MAX_PERMITS).contains(&c.render_concurrency),
         "invalid render mode or concurrency"
     );
     let mut findings = vec![];
@@ -454,95 +575,22 @@ pub async fn crawl(
         u.set_fragment(None);
         queued.insert(u.clone())
     });
-    let permits = Semaphore::new(c.render_concurrency);
-    let renders = AtomicUsize::new(0);
-    // Admit discovered URLs in queue order even when the last budget slot is contested.
-    let mut inflight = FuturesOrdered::new();
-    let worker = |url: Url, alternate: bool| {
-        let policy = policy.clone();
-        let (http, paths, permits, renders, scope) = (&http, &paths, &permits, &renders, &scope);
-        async move {
-            let file = if alternate {
-                http.fetch_markdown(&url).await
-            } else {
-                http.fetch(
-                    &url,
-                    policy.plugin_enabled(aeo::NAME) && aeo::markdown_path(&url),
-                )
-                .await
-            };
-            let (url, file, policy, mut result) = tokio::task::spawn_blocking(move || {
-                let result = analyze(&url, &file, &file.body, &policy);
-                (url, file, policy, result)
-            })
-            .await?;
-            let rendered = None;
-            if c.render != "off"
-                && result.response.page.as_ref().is_some_and(|p| {
-                    c.render == "always"
-                        || paths.is_match(url.path())
-                        || render::candidate(p, &file.body)
-                })
-            {
-                if renders.fetch_add(1, Ordering::Relaxed) < c.render_limit {
-                    let permit = permits.acquire().await?;
-                    let rendered_page = render::render_when(
-                        &url,
-                        c.render_timeout_secs,
-                        c.render_ready.as_deref(),
-                        |target| {
-                            let (url, file) = (&url, &file);
-                            async move {
-                                ensure!(
-                                    scope.matches(&target) && scope.allowed(&target),
-                                    "out-of-scope render resource"
-                                );
-                                if target == *url {
-                                    return Ok((
-                                        file.response.status,
-                                        file.response.headers.clone(),
-                                        file.body.as_bytes().to_vec(),
-                                    ));
-                                }
-                                let (r, bytes) = http.download(&target, true).await;
-                                ensure!(r.error.is_none(), "render subresource failed");
-                                Ok((r.status, r.headers, bytes))
-                            }
-                        },
-                    )
-                    .await;
-                    drop(permit);
-                    match rendered_page {
-                        Ok(Some(dom)) => {
-                            return Ok::<_, anyhow::Error>(
-                                tokio::task::spawn_blocking(move || {
-                                    result.rendered(&url, analyze(&url, &file, &dom, &policy));
-                                    (url, file, result, Some(dom))
-                                })
-                                .await?,
-                            );
-                        }
-                        Ok(None) => result.issues.push(Finding::new(
-                            &url,
-                            "render.inconclusive",
-                            "Readiness deadline expired. Kept the original HTML.",
-                        )),
-                        Err(e) => result.issues.push(Finding::new(&url, "render.failed", e)),
-                    }
-                } else {
-                    result
-                        .issues
-                        .push(Finding::new(&url, "render.limit", c.render_limit))
-                }
-            }
-            Ok::<_, anyhow::Error>((url, file, result, rendered))
-        }
+    let worker = Worker {
+        http,
+        scope: &scope,
+        config: c,
+        policy: &policy,
+        permits: Semaphore::new(c.render_concurrency),
     };
+    // Both budgets follow admission order. A slow response must not lose its slot.
+    let mut inflight = FuturesOrdered::new();
+    let mut rendering = FuturesOrdered::new();
+    let mut remaining = c.render_limit;
     let mut admitted = 0;
     let mut capped = false;
     let mut alternate = false;
     loop {
-        while inflight.len() < c.concurrency
+        while inflight.len() + rendering.len() < c.concurrency
             && let Some(url) = todo.pop_front()
         {
             if !scope.matches(&url) {
@@ -563,28 +611,36 @@ pub async fn crawl(
                 break;
             }
             admitted += 1;
-            inflight.push_back(worker(url, alternate));
+            inflight.push_back(worker.fetch(url, alternate));
         }
-        let Some(next) = inflight.next().await else {
-            // A snapshot holds one representation per URL. Ordinary navigation wins.
-            if policy.plugin_enabled(aeo::NAME)
-                && !alternate
-                && !capped
-                && !audit.alternates.is_empty()
-            {
+        let Document {
+            url,
+            file,
+            result,
+            rendered,
+        } = tokio::select! {
+            biased;
+            Some(done) = rendering.next() => done?,
+            Some(raw) = inflight.next() => {
+                let mut doc = raw?;
+                let render = doc.reserve_render(c, &paths, &mut remaining);
+                // Preserve discovery order behind outstanding browser jobs.
+                if render || !rendering.is_empty() {
+                    rendering.push_back(worker.finish(doc, render));
+                    continue;
+                }
+                doc
+            }
+            else => {
+                // A snapshot holds one representation per URL. Ordinary navigation wins.
+                if alternate || capped || audit.alternates.is_empty() {
+                    break;
+                }
                 alternate = true;
-                todo.extend(
-                    audit
-                        .alternates
-                        .keys()
-                        .filter(|u| queued.insert((*u).clone()))
-                        .cloned(),
-                );
+                todo.extend(audit.alternates.keys().filter(|u| queued.insert((*u).clone())).cloned());
                 continue;
             }
-            break;
         };
-        let (url, file, result, rendered) = next?;
         if url == root && matches!(result.response.status, 401 | 403) {
             anyhow::bail!(
                 "access denied at crawl root (HTTP {})",

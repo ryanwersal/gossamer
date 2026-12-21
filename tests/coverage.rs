@@ -54,7 +54,15 @@ async fn crawl(
                     (200, *body)
                 }
             };
-            if matches!(path, "/a" | "/b") {
+            if matches!(path, "/gate-a" | "/gate-b") {
+                // Neither browser can finish until both have started their subrequests.
+                let Some((other, other_body)) = held.take() else {
+                    held = Some((socket, body));
+                    continue;
+                };
+                respond(socket, status, body).await;
+                respond(other, status, other_body).await;
+            } else if !slow.is_empty() && matches!(path, "/a" | "/b") {
                 // Wait for both parents before releasing the designated fast response.
                 let Some((other, other_body)) = held.take() else {
                     held = Some((socket, body));
@@ -100,6 +108,85 @@ async fn capped_traversal_is_independent_of_parent_completion_order() {
         assert_eq!(paths, ["/", "/a", "/b", "/x"]);
         assert!(audit.findings.iter().any(|f| f.rule == "crawl.limit"));
     }
+}
+
+#[tokio::test]
+async fn first_candidate_keeps_the_render_slot_when_it_arrives_last() {
+    let options = Crawl {
+        concurrency: 2,
+        render: "auto".into(),
+        render_paths: vec!["/a".into(), "/b".into()],
+        render_limit: 1,
+        // Reject the admitted render before launching an external process.
+        render_timeout_secs: 0,
+        ..Crawl::default()
+    };
+    let routes = [
+        ("/", "<a href='/a'>A</a><a href='/b'>B</a>"),
+        ("/a", "A"),
+        ("/b", "B"),
+    ];
+    let audit = crawl(options, None, "/a", &routes).await.unwrap();
+    for (path, rule) in [("/a", "render.failed"), ("/b", "render.limit")] {
+        let url = audit.root.join(path).unwrap();
+        assert!(
+            audit
+                .findings
+                .iter()
+                .any(|f| f.rule == rule && f.url == url.as_str())
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_render_capacity_fails_before_discovery() {
+    let options = Crawl {
+        render_concurrency: usize::MAX,
+        ..Crawl::default()
+    };
+    let error = crawl(options, None, "", &[]).await.err().unwrap();
+    assert!(error.to_string().contains("concurrency"));
+}
+
+#[tokio::test]
+#[ignore = "requires Node.js, Playwright and Chromium"]
+async fn local_browser_overlaps_renders_and_orders_discovery() {
+    let options = Crawl {
+        concurrency: 3,
+        max_urls: 5,
+        assets: false,
+        render: "auto".into(),
+        render_ready: Some("[data-ready]".into()),
+        render_concurrency: 2,
+        render_limit: 2,
+        render_timeout_secs: 8,
+        ..Crawl::default()
+    };
+    let shell = |name: &str| {
+        format!(
+            r#"<body><script>
+        fetch('/gate-{name}').then(r => r.text()).then(html => document.body.innerHTML = html);
+    </script>"#
+        )
+    };
+    let routes = [
+        (
+            "/",
+            "<a href='/a'>A</a><a href='/b'>B</a><a href='/c'>C</a>",
+        ),
+        ("/a", &shell("a")),
+        ("/b", &shell("b")),
+        ("/c", "<a href='/z'>Z</a>"),
+        ("/gate-a", "<a href='/x' data-ready>X</a>"),
+        ("/gate-b", "<a href='/y' data-ready>Y</a>"),
+        ("/x", "X"),
+        ("/y", "Y"),
+        ("/z", "Z"),
+    ];
+    let audit = crawl(options, None, "", &routes).await.unwrap();
+    assert_eq!(audit.rendered, 2);
+    let paths: Vec<_> = audit.site.responses.keys().map(Url::path).collect();
+    assert_eq!(paths, ["/", "/a", "/b", "/c", "/x"]);
 }
 
 #[tokio::test]

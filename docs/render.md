@@ -64,6 +64,11 @@ receives no auth parameters. It starts with an allowlist of runtime paths
 and temporary directories. Chromium uses a disabled proxy destination,
 and service workers and WebSockets are blocked.
 
+Render slots go to eligible pages in crawl order. Waiting for an earlier page
+can delay discovery, but a faster response cannot consume that page's slot.
+If the browser changes the path or query, the crawler reports `render.failed`
+and retains the original HTML. A fragment-only change is allowed.
+
 Redirects, cookies, third-party scripts, images, fonts and media are skipped.
 Pages relying on those resources or slow hydration may be incomplete.
 Each render allows up to 100 requests with six concurrent callback futures.
