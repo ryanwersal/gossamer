@@ -125,7 +125,6 @@ fn status_issue(status: u16, external_crawl: bool) -> Issue {
 }
 
 enum Outcome {
-    Head(OnceCell<Box<Outcome>>),
     Redirect(Url),
     Success(Option<HashSet<String>>),
     Failed(Issue),
@@ -268,29 +267,9 @@ async fn validate(
             if credentials(&key) || (!config.allow_private && unsafe_host(&key)) {
                 return Some((BLOCKED, "unsafe destination".into()));
             }
-            let cell = remote.cell(&key);
+            let probes = remote.probes(&key);
             let needs_ids = config.external_fragments && fragment(&current).is_some();
-            let outcome = cell
-                .get_or_init(|| {
-                    remote.probe(
-                        &key,
-                        settings,
-                        needs_ids || remote.fragment_targets.contains(&key),
-                    )
-                })
-                .await;
-            // A later redirect can carry a fragment to a previously checked HEAD.
-            let outcome = if let Outcome::Head(body) = outcome
-                && needs_ids
-            {
-                body.get_or_init(|| async { Box::new(remote.probe(&key, settings, true).await) })
-                    .await
-                    .as_ref()
-            } else {
-                outcome
-            };
-            match outcome {
-                Outcome::Head(_) => return None,
+            match remote.probe(&probes, &key, settings, needs_ids).await {
                 Outcome::Success(ids) => {
                     let ids = ids.as_ref()?;
                     return missing(&current, |id| ids.contains(id));
@@ -375,6 +354,12 @@ impl Resolve for PublicDns {
     }
 }
 
+#[derive(Default)]
+struct Probes {
+    head: OnceCell<Attempt>,
+    get: OnceCell<Attempt>,
+}
+
 struct Remote<'a> {
     config: &'a Config,
     crawl_origin: Option<url::Origin>,
@@ -383,7 +368,7 @@ struct Remote<'a> {
     client: Client,
     global: Semaphore,
     limits: Mutex<HashMap<String, Arc<Semaphore>>>,
-    cache: Mutex<HashMap<Url, Arc<OnceCell<Outcome>>>>,
+    cache: Mutex<HashMap<Url, Arc<Probes>>>,
 }
 
 impl<'a> Remote<'a> {
@@ -439,71 +424,68 @@ impl<'a> Remote<'a> {
         })
     }
 
-    fn cell(&self, key: &Url) -> Arc<OnceCell<Outcome>> {
+    fn probes(&self, key: &Url) -> Arc<Probes> {
         self.cache
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(key.clone())
             .or_default()
             .clone()
     }
 
-    async fn probe(&self, url: &Url, settings: &HostConfig, needs_ids: bool) -> Outcome {
+    async fn probe<'p>(
+        &self,
+        probes: &'p Probes,
+        url: &Url,
+        settings: &HostConfig,
+        needs_ids: bool,
+    ) -> &'p Outcome {
         let cfg = self.config;
-        let limit = self
-            .limits
-            .lock()
-            .unwrap()
-            .entry(host(url).to_owned())
-            .or_insert_with(|| {
-                Arc::new(Semaphore::new(settings.concurrency.unwrap_or(cfg.per_host)))
-            })
-            .clone();
         let mut head = !needs_ids
+            && !self.fragment_targets.contains(url)
             && matches!(
                 settings.method.as_ref().unwrap_or(&cfg.method),
                 ProbeMethod::Head
             );
-        let retries = settings.retries.unwrap_or(cfg.retries);
-        let mut attempt = 0;
+        let mut remaining = settings.retries.unwrap_or(cfg.retries);
+        let mut cell = if head { &probes.head } else { &probes.get };
+        let mut backoff_step = 0;
+        let mut delay = None;
         loop {
-            let result = {
-                let _local = limit.acquire().await.unwrap();
-                let _global = self.global.acquire().await.unwrap();
-                self.request(url, settings, head).await
-            };
-            let (failure, after) = match result {
-                Ok(Attempt::Done(outcome)) => return outcome,
-                Ok(Attempt::Fallback) => {
-                    head = false;
-                    continue;
-                }
-                Ok(Attempt::Retry(issue, after)) => (issue, after),
-                Err(error) => {
-                    let mut cause = std::error::Error::source(&error);
-                    while let Some(e) = cause {
-                        if e.downcast_ref::<std::io::Error>()
-                            .is_some_and(|io| io.kind() == std::io::ErrorKind::PermissionDenied)
-                        {
-                            return Outcome::Failed((BLOCKED, "address denied".into()));
-                        }
-                        cause = e.source();
+            let result = cell
+                .get_or_init(|| async {
+                    if let Some(wait) = delay {
+                        tokio::time::sleep(wait).await;
                     }
-                    let reason = if error.is_timeout() {
-                        "request timed out"
-                    } else {
-                        "request failed"
-                    };
-                    ((BROKEN, reason.into()), None)
+                    self.request(url, settings, head)
+                        .await
+                        .unwrap_or_else(Attempt::transport_error)
+                })
+                .await;
+            match result {
+                Attempt::Done(outcome) => return outcome,
+                Attempt::Fallback => {
+                    head = false;
+                    cell = &probes.get;
+                    delay = None;
+                    // A shared GET must use the same backoff as a fragment probe.
+                    if cfg.external_fragments {
+                        backoff_step = 0;
+                    }
                 }
-            };
-            let cap = Duration::from_secs(cfg.max_retry_after_secs.into());
-            if attempt >= retries || after.is_some_and(|delay| delay > cap) {
-                return Outcome::Failed(failure);
+                Attempt::Retry(failure, after, next) => {
+                    let cap = Duration::from_secs(cfg.max_retry_after_secs.into());
+                    if remaining == 0 || after.is_some_and(|wait| wait > cap) {
+                        return failure;
+                    }
+                    let backoff =
+                        Duration::from_millis(u64::from(cfg.backoff_ms) << backoff_step.min(31));
+                    delay = Some(backoff.min(cap).max(after.unwrap_or_default()));
+                    remaining -= 1;
+                    backoff_step += 1;
+                    cell = next;
+                }
             }
-            let delay = Duration::from_millis(u64::from(cfg.backoff_ms) << attempt.min(31));
-            tokio::time::sleep(delay.min(cap).max(after.unwrap_or_default())).await;
-            attempt += 1;
         }
     }
 
@@ -513,6 +495,26 @@ impl<'a> Remote<'a> {
         settings: &HostConfig,
         head: bool,
     ) -> reqwest::Result<Attempt> {
+        let limit = self
+            .limits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(host(url).to_owned())
+            .or_insert_with(|| {
+                Arc::new(Semaphore::new(
+                    settings.concurrency.unwrap_or(self.config.per_host),
+                ))
+            })
+            .clone();
+        let _local = limit
+            .acquire()
+            .await
+            .expect("host semaphore is never closed");
+        let _global = self
+            .global
+            .acquire()
+            .await
+            .expect("global semaphore is never closed");
         let method = if head { Method::HEAD } else { Method::GET };
         let mut response = self
             .client
@@ -528,15 +530,12 @@ impl<'a> Remote<'a> {
         let status = response.status().as_u16();
         let headers = response.headers();
         let outcome = if (200..300).contains(&status) {
-            if head && self.config.external_fragments {
-                return Ok(Attempt::Done(Outcome::Head(OnceCell::new())));
-            }
             let html = headers
                 .get(header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.split(';').next())
                 .is_some_and(|s| s.trim().eq_ignore_ascii_case("text/html"));
-            let ids = if status != 206 && html && self.config.external_fragments {
+            let ids = if !head && status != 206 && html && self.config.external_fragments {
                 read_ids(&mut response, self.config.max_bytes).await?
             } else {
                 None
@@ -562,7 +561,7 @@ impl<'a> Remote<'a> {
                     .get(header::RETRY_AFTER)
                     .and_then(|v| v.to_str().ok())
                     .and_then(retry_after);
-                return Ok(Attempt::Retry(issue, after));
+                return Ok(Attempt::retry(issue, after));
             }
             Outcome::Failed(issue)
         };
@@ -573,7 +572,33 @@ impl<'a> Remote<'a> {
 enum Attempt {
     Done(Outcome),
     Fallback,
-    Retry(Issue, Option<Duration>),
+    // A HEAD fallback may have fewer retries left than a fragment GET.
+    // Share each GET attempt while keeping the two retry budgets independent.
+    Retry(Outcome, Option<Duration>, Box<OnceCell<Attempt>>),
+}
+
+impl Attempt {
+    fn retry(issue: Issue, after: Option<Duration>) -> Self {
+        Self::Retry(Outcome::Failed(issue), after, Box::default())
+    }
+
+    fn transport_error(error: reqwest::Error) -> Self {
+        let mut cause = std::error::Error::source(&error);
+        while let Some(e) = cause {
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::PermissionDenied)
+            {
+                return Self::Done(Outcome::Failed((BLOCKED, "address denied".into())));
+            }
+            cause = e.source();
+        }
+        let reason = if error.is_timeout() {
+            "request timed out"
+        } else {
+            "request failed"
+        };
+        Self::retry((BROKEN, reason.into()), None)
+    }
 }
 
 async fn read_ids(
@@ -919,6 +944,82 @@ mod tests {
         .await;
         assert_eq!(result.len(), 3);
         assert!(result.iter().all(|f| f.rule == BLOCKED));
+    }
+
+    async fn shared_destination(head: &[&str], get: &[&str], expected: [Option<&str>; 2]) {
+        for order in [[0, 1], [1, 0]] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let direct = url(&format!("http://{}/b", listener.local_addr().unwrap()));
+            let redirect = direct.join("/a").unwrap();
+            let mut site = Site::default();
+            site.responses.insert(
+                redirect.clone(),
+                Response {
+                    status: 302,
+                    location: Some(direct.clone()),
+                    ..Default::default()
+                },
+            );
+            let sources = vec![
+                ("direct".into(), direct),
+                ("redirect".into(), redirect.join("#id").unwrap()),
+            ];
+            let config = Config {
+                external: true,
+                external_fragments: true,
+                allow_private: true,
+                retries: 1,
+                backoff_ms: 0,
+                ..Default::default()
+            };
+            let remote = Remote::new(&config, &sources, None).unwrap();
+            let checks = async {
+                for i in order {
+                    let issue = validate(&sources[i].1, &site, &config, Some(&remote)).await;
+                    assert_eq!(
+                        issue.as_ref().map(|(_, reason)| reason.as_str()),
+                        expected[i],
+                        "target {i}, order {order:?}"
+                    );
+                }
+            };
+            let mut heads = head.iter();
+            let mut gets = get.iter();
+            let server = async {
+                loop {
+                    let (mut socket, request) = receive(&listener).await;
+                    let status = match request.split_whitespace().next().unwrap() {
+                        "HEAD" => heads.next().expect("extra HEAD"),
+                        "GET" => gets.next().expect("extra GET"),
+                        _ => panic!("{request}"),
+                    };
+                    let reply = format!("HTTP/1.1 {status}\r\nConnection: close\r\n\r\n");
+                    socket.write_all(reply.as_bytes()).await.unwrap();
+                }
+            };
+            tokio::select! {
+                _ = checks => (),
+                _ = server => unreachable!(),
+                _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("probe timed out"),
+            }
+            assert_eq!((heads.len(), gets.len()), (0, 0));
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_head_and_redirected_fragment_get_are_order_independent() {
+        shared_destination(&["200 OK"], &["404 Missing"], [None, Some("HTTP 404")]).await;
+        shared_destination(&["410 Gone"], &["200 OK"], [Some("HTTP 410"), None]).await;
+    }
+
+    #[tokio::test]
+    async fn fallback_shares_get_attempts_without_resetting_the_retry_budget() {
+        shared_destination(
+            &["503 Busy", "405 Use GET"],
+            &["503 Busy", "200 OK"],
+            [Some("HTTP 503"), None],
+        )
+        .await;
     }
 
     #[tokio::test]
