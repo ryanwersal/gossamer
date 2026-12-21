@@ -50,6 +50,16 @@ pub const RULES: &[Rule] = &[
         "warn",
         "Multiple pages share a content hash.",
     ),
+    Rule::new(
+        "canonical.unavailable",
+        "error",
+        "The canonical target returned an HTTP error or could not be fetched.",
+    ),
+    Rule::new(
+        "canonical.blocked",
+        "warn",
+        "Robots.txt blocked the canonical target.",
+    ),
     Rule::new("canonical.redirect", "warn", "The canonical URL redirects."),
     Rule::new(
         "canonical.noindex",
@@ -137,6 +147,30 @@ fn alternate(url: &Url, page: &Page) -> Option<Url> {
         .filter(|target| target != url)
 }
 
+fn target_label(target: &Url) -> String {
+    format!("{}{}", target.origin().ascii_serialization(), target.path())
+}
+
+fn canonical_failure(source: &Url, target: &Url, site: &Site) -> Option<Finding> {
+    let (rule, reason) = if site.robots_blocked.contains(target) {
+        ("canonical.blocked", "blocked by robots.txt".to_owned())
+    } else {
+        let response = site.responses.get(target)?;
+        let reason = match response.status {
+            status @ 400..=599 => format!("HTTP {status}"),
+            0 if response.error.is_some() => "fetch failed".to_owned(),
+            status if response.error.is_some() => format!("fetch failed (HTTP {status})"),
+            _ => return None,
+        };
+        ("canonical.unavailable", reason)
+    };
+    Some(Finding::new(
+        source,
+        rule,
+        format!("{}: {reason}", target_label(target)),
+    ))
+}
+
 fn enabled(options: &Options, rule: &str, setting: &str) -> bool {
     options
         .get(rule)
@@ -211,7 +245,11 @@ pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
         }
         if let Some(target) = alternate(url, page) {
             if listed {
-                findings.push(Finding::new(url, "sitemap.non-canonical", &target));
+                findings.push(Finding::new(
+                    url,
+                    "sitemap.non-canonical",
+                    target_label(&target),
+                ));
             }
             if let Some(dest) = responses.get(&target) {
                 if redirects(dest) {
@@ -221,6 +259,7 @@ pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
                 }
             }
             if target.origin() == origin {
+                findings.extend(canonical_failure(url, &target, site));
                 canonicals.insert(url.clone(), target);
             }
         } else if !page.noindex {
@@ -354,7 +393,11 @@ fn paths(edges: &Edges, chain_rule: &str, loop_rule: &str, findings: &mut Vec<Fi
         for url in path {
             let next = &edges[url];
             if let Some(after) = edges.get(next) {
-                findings.push(Finding::new(url, chain_rule, format!("{next} -> {after}")));
+                findings.push(Finding::new(
+                    url,
+                    chain_rule,
+                    format!("{} -> {}", target_label(next), target_label(after)),
+                ));
             }
             resolved.insert(url.clone(), terminal.clone());
         }
@@ -396,7 +439,7 @@ fn languages(url: &Url, page: &Page, responses: &Responses<'_>, findings: &mut V
             findings.push(Finding::new(
                 url,
                 "hreflang.non-canonical",
-                format!("{evidence} canonicalizes to {canonical}"),
+                format!("{evidence} canonicalizes to {}", target_label(&canonical)),
             ));
         }
         if !other.hreflang.values().any(|back| key(back) == *url) {
@@ -592,6 +635,114 @@ mod tests {
         assert_eq!(affected(&f, "redirect.chain"), [url("/")]);
         assert_eq!(affected(&f, "canonical.chain"), [url("/a")]);
         assert_eq!(f.len(), 2);
+    }
+
+    #[test]
+    fn canonical_failures_identify_the_source_without_exposing_target_secrets() {
+        for (status, failed, reason) in [
+            (404, false, "HTTP 404"),
+            (503, false, "HTTP 503"),
+            (0, true, "fetch failed"),
+            (200, true, "fetch failed (HTTP 200)"),
+        ] {
+            let mut site = Site::default();
+            let target = url("https://user:secret@example.org/target?token=secret#section");
+            add(
+                &mut site,
+                "/source",
+                Page {
+                    canonical: Some(target.clone()),
+                    ..Page::default()
+                },
+            );
+            site.responses.insert(
+                key(&target),
+                Response {
+                    status,
+                    error: failed.then(|| "private error".into()),
+                    ..Response::default()
+                },
+            );
+            assert_eq!(
+                analyze(&url("/source"), &site, &Options::new()),
+                [Finding::new(
+                    url("/source"),
+                    "canonical.unavailable",
+                    format!("https://example.org/target: {reason}")
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn related_findings_omit_sensitive_canonical_target_details() {
+        let mut site = Site::default();
+        for (source, target) in [
+            ("/", "/middle"),
+            (
+                "/middle",
+                "https://user:secret@example.org/end?token=secret",
+            ),
+        ] {
+            add(
+                &mut site,
+                source,
+                Page {
+                    canonical: Some(url(target)),
+                    ..Page::default()
+                },
+            );
+        }
+        site.sitemap.insert(url("/middle"));
+        site.robots_blocked
+            .insert(url("https://user:secret@example.org/end?token=secret"));
+        let findings = analyze(&url("/"), &site, &Options::new());
+        assert_eq!(affected(&findings, "canonical.chain"), [url("/")]);
+        assert_eq!(
+            affected(&findings, "sitemap.non-canonical"),
+            [url("/middle")]
+        );
+        assert_eq!(affected(&findings, "canonical.blocked"), [url("/middle")]);
+        assert!(findings.iter().all(|f| !f.evidence.contains("secret")));
+    }
+
+    #[test]
+    fn canonical_blocking_requires_explicit_same_origin_evidence() {
+        let mut site = Site::default();
+        for (source, target) in [
+            ("/source", "/restricted?token=secret#top"),
+            ("/other", "/restricted"),
+            ("/external", "https://other.example/restricted"),
+            ("/outside", "https://other.example/error"),
+        ] {
+            add(
+                &mut site,
+                source,
+                Page {
+                    canonical: Some(url(target)),
+                    ..Page::default()
+                },
+            );
+        }
+        site.robots_blocked.extend([
+            url("/restricted?token=secret"),
+            url("https://other.example/restricted"),
+        ]);
+        site.responses.insert(
+            url("https://other.example/error"),
+            Response {
+                status: 500,
+                ..Response::default()
+            },
+        );
+        assert_eq!(
+            analyze(&url("/source"), &site, &Options::new()),
+            [Finding::new(
+                url("/source"),
+                "canonical.blocked",
+                "https://example.org/restricted: blocked by robots.txt"
+            )]
+        );
     }
 
     #[test]

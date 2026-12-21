@@ -32,7 +32,10 @@ async fn offline_replay_preserves_partial_coverage_and_production_mapping() {
                     "text/html",
                     r#"<title>Example</title><link rel="canonical" href="https://example.org/"><a href="/private">blocked</a><a href="https://example.org/two#missing">About</a><a href="/two#missing">Again</a><a href="/third">More</a>"#,
                 ),
-                "/two" => ("text/html", "<h1>About</h1>"),
+                "/two" => (
+                    "text/html",
+                    r#"<link rel="canonical" href="https://example.org/private"><h1>About</h1>"#,
+                ),
                 _ => panic!("unexpected request {path}"),
             };
             paths.push(path.to_string());
@@ -99,12 +102,15 @@ severity="error"
             .count(),
         2
     );
-    assert!(
-        !audit
+    for rule in ["canonical.blocked", "sitemap.non-canonical"] {
+        let sources: Vec<_> = audit
             .findings
             .iter()
-            .any(|f| f.rule == "sitemap.non-canonical")
-    );
+            .filter(|f| f.rule == rule)
+            .map(|f| f.url.as_str())
+            .collect();
+        assert_eq!(sources, [root.join("/two").unwrap().as_str()], "{rule}");
+    }
 }
 
 #[test]

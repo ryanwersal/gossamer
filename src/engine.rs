@@ -334,6 +334,13 @@ impl Audit {
     }
 
     pub async fn finish(&mut self, policy: &Policy, links: &links::Config) -> Result<()> {
+        // Snapshots preserve robots exclusions without fabricating HTTP responses.
+        self.site.robots_blocked.extend(
+            self.findings
+                .iter()
+                .filter(|f| f.rule == "robots.blocked")
+                .filter_map(|f| Url::parse(&f.url).ok()),
+        );
         self.findings
             .extend(graph::analyze(&self.root, &self.site, &policy.options));
         if policy.aeo {

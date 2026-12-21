@@ -1,11 +1,11 @@
 # Site graph checks
 
 `graph::analyze` uses the supplied crawl snapshot. It compares URLs by scheme,
-host, effective port, path and query, ignoring fragments. Only responses from
-the crawl root's origin without a fetch error participate. Page checks use
-parsed 2xx responses. An unfetched target has no inferred status, indexing
-instructions or return links. Two observed hops can establish a chain even
-if the last URL was never fetched.
+host, effective port, path and query, ignoring fragments. Only the crawl root's
+origin participates. Page checks use parsed 2xx responses without fetch errors.
+An unfetched target has no inferred status, indexing instructions or return
+links. Two observed hops can establish a chain even if the last URL was
+never fetched.
 
 For these checks, an indexable page has no `noindex` directive and either
 declares itself canonical or has no canonical. Review crawl limits and
@@ -74,6 +74,15 @@ ignore_when_all_noindex = true
 
 `redirect.internal-link` reports each distinct linked redirect per source page.
 `canonical.redirect` and `canonical.noindex` identify unsuitable canonical targets.
+
+The page declaring a canonical receives `canonical.unavailable` (error) when
+the direct target returned HTTP 4xx or 5xx or its fetch failed. An explicit
+robots.txt exclusion produces `canonical.blocked` (warning). A missing response
+alone triggers neither rule. Both checks match the full target including its
+query, ignoring fragments. Their evidence shows the target origin and path
+and the HTTP status or failure category. It omits credentials, queries,
+fragments and raw error messages.
+
 `redirect.chain` and `canonical.chain` show the next two same-origin hops.
 `redirect.loop` and `canonical.loop` identify each cycle member once in place
 of a chain finding. A self-canonical ends a path. A self-redirect forms a loop.

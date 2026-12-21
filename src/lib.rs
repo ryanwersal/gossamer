@@ -74,6 +74,8 @@ pub struct Response {
 pub struct Site {
     pub responses: BTreeMap<Url, Response>,
     pub sitemap: BTreeSet<Url>,
+    #[serde(default)]
+    pub robots_blocked: BTreeSet<Url>,
 }
 
 pub type Options = BTreeMap<String, toml::Table>;
