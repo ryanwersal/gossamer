@@ -69,3 +69,28 @@ Checks include form labels, frame titles, duplicate IDs, main landmarks,
 positive tabindex, and viewport settings that disable zoom or set maximum-scale
 below 2. The language check tests tag structure without consulting a language
 registry. These static checks approximate accessible names and visibility.
+
+## Anchor wording and image details
+
+`link.generic-anchor` checks both the visible wording and the accessible name.
+For example, a link that reads “here” still gets a finding when an ARIA label
+names the destination. Each link gets at most one generic wording finding,
+with visible wording preferred as evidence. The extracted link retains its
+accessible name.
+
+Two optional informational checks can be enabled explicitly.
+
+```toml
+[rules]
+"link.no-anchor-text" = "info"
+"image.missing-title" = "info"
+```
+
+- `link.no-anchor-text` identifies same-host HTTP(S) anchors named by a label
+  or title that lack both visible text and a usable image alternative.
+  Unnamed links receive `link.empty-anchor` instead. Image map areas are excluded.
+- `image.missing-title` identifies images with an absent or blank title.
+  An image title is optional and does not replace alt text.
+
+`image.long-alt` reports the normalized character count, configured maximum
+and image source. Image source evidence uses `srcset` when `src` is blank or absent.

@@ -111,7 +111,7 @@ password_env = "GOSSAMER_PASSWORD"
 
 ## Tune rules
 
-Use stable IDs to turn checks on or off and override severity by path. The `all` preset includes informational checks. The default `recommended` preset skips repeated heading text, multiple H2s and empty image alternatives. Start with `none` for an allowlist.
+Use stable IDs to turn checks on or off and override severity by path. The `all` preset includes every informational check. The default `recommended` preset skips repeated heading text, multiple H2s, empty image alternatives, missing image titles and named links without anchor text. Start with `none` for an allowlist.
 
 ```toml
 extends = "team.toml"

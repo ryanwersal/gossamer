@@ -127,7 +127,11 @@ impl Config {
                 || (preset.as_str() == Some("recommended")
                     && matches!(
                         rule.id,
-                        "heading.repeated" | "h2.multiple" | "image.empty-alt"
+                        "heading.repeated"
+                            | "h2.multiple"
+                            | "image.empty-alt"
+                            | "image.missing-title"
+                            | "link.no-anchor-text"
                     )) {
                 "off"
             } else {

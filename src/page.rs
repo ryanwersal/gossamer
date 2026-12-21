@@ -54,6 +54,11 @@ pub const RULES: &[Rule] = &[
         "info",
         "Check that an image with empty alt is decorative",
     ),
+    Rule::new(
+        "image.missing-title",
+        "info",
+        "Image has no nonblank title attribute",
+    ),
     Rule::new("image.long-alt", "info", "Long image alternative"),
     Rule::new(
         "image.generic-alt",
@@ -72,6 +77,11 @@ pub const RULES: &[Rule] = &[
     ),
     Rule::new("link.invalid-href", "warn", "Unresolvable link destination"),
     Rule::new("link.javascript", "warn", "JavaScript link destination"),
+    Rule::new(
+        "link.no-anchor-text",
+        "info",
+        "Named internal anchor has no text or image alternative",
+    ),
     Rule::new("link.empty-anchor", "warn", "Link has no accessible name"),
     Rule::new(
         "link.generic-anchor",
@@ -141,14 +151,17 @@ impl Audit<'_> {
         self.findings.push(Finding::new(self.url, rule, evidence));
     }
 
-    fn limit(&mut self, rule: &str, value: usize, key: &str, default: usize, unit: &str) {
-        let limit = self
-            .options
+    fn threshold(&self, rule: &str, key: &str, default: usize) -> usize {
+        self.options
             .get(rule)
             .and_then(|table| table.get(key))
             .and_then(toml::Value::as_integer)
             .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(default);
+            .unwrap_or(default)
+    }
+
+    fn limit(&mut self, rule: &str, value: usize, key: &str, default: usize, unit: &str) {
+        let limit = self.threshold(rule, key, default);
         if (key == "min" && value < limit) || (key == "max" && value > limit) {
             self.report(rule, format!("{value} {unit} ({key} {limit})"));
         }
@@ -196,6 +209,12 @@ fn token(value: &str, token: &str) -> bool {
 
 // Keep adjacent inline text together and separate block boundaries on both sides.
 fn text(root: ElementRef<'_>, alternatives: bool) -> String {
+    collect_text(root, alternatives).0
+}
+
+// Only image alternatives and aria-hidden descendants can change the visible wording.
+fn collect_text(root: ElementRef<'_>, alternatives: bool) -> (String, bool) {
+    let mut differs = false;
     let mut out = String::new();
     let mut stack = vec![(root.children(), false)];
     while let Some((children, block)) = stack.last_mut() {
@@ -214,13 +233,17 @@ fn text(root: ElementRef<'_>, alternatives: bool) -> String {
                 tag,
                 "script" | "style" | "template" | "noscript" | "head" | "svg" | "title"
             ) || child.attr("hidden").is_some()
-                || (alternatives && attr(child, "aria-hidden").eq_ignore_ascii_case("true"))
                 || (root.value().name() == "label"
                     && matches!(tag, "select" | "textarea" | "button"))
             {
                 continue;
             }
-            if alternatives && tag == "img" {
+            if alternatives && attr(child, "aria-hidden").eq_ignore_ascii_case("true") {
+                differs = true;
+                continue;
+            }
+            if alternatives && tag == "img" && !attr(child, "alt").is_empty() {
+                differs = true;
                 out.push_str(attr(child, "alt"));
             }
             let block = matches!(
@@ -266,28 +289,40 @@ fn text(root: ElementRef<'_>, alternatives: bool) -> String {
             stack.push((child.children(), block));
         }
     }
-    normalize(&out)
+    (normalize(&out), differs)
 }
 
 type Elements<'a> = HashMap<&'a str, ElementRef<'a>>;
 
-fn name(el: ElementRef<'_>, ids: &Elements<'_>) -> String {
+fn aria_name(el: ElementRef<'_>, ids: &Elements<'_>) -> Option<String> {
     let referenced = attr(el, "aria-labelledby")
         .split_ascii_whitespace()
         .filter_map(|id| ids.get(id))
-        .map(|target| text(*target, true))
+        .map(|&target| {
+            let label = attr(target, "aria-label");
+            if !label.is_empty() {
+                normalize(label)
+            } else if target.value().name() == "img" {
+                normalize(attr(target, "alt"))
+            } else {
+                text(target, true)
+            }
+        })
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
     if !referenced.is_empty() {
-        return referenced;
+        return Some(referenced);
     }
     let label = attr(el, "aria-label");
-    if !label.is_empty() {
-        return normalize(label);
+    (!label.is_empty()).then(|| normalize(label))
+}
+
+fn control_name(el: ElementRef<'_>, ids: &Elements<'_>) -> String {
+    if let Some(label) = aria_name(el, ids) {
+        return label;
     }
     let content = match el.value().name() {
-        "area" => normalize(attr(el, "alt")),
         "input" if attr(el, "type").eq_ignore_ascii_case("image") => normalize(attr(el, "alt")),
         "input" if attr(el, "type").eq_ignore_ascii_case("button") => normalize(attr(el, "value")),
         "input" | "select" | "textarea" => String::new(),
@@ -385,37 +420,61 @@ fn srcset(page: &mut Page, base: &Url, el: ElementRef<'_>) {
     }
 }
 
+fn generic_anchor(label: &str) -> bool {
+    let lower = label.to_lowercase();
+    matches!(
+        lower.trim_end_matches(['.', '!', '…', '›', '→']).trim_end(),
+        "click"
+            | "click here"
+            | "here"
+            | "read more"
+            | "learn more"
+            | "find out more"
+            | "more"
+            | "more info"
+            | "more information"
+            | "link"
+            | "this link"
+            | "details"
+            | "view more"
+    )
+}
+
 impl Audit<'_> {
-    fn navigation(&mut self, page: &mut Page, base: &Url, el: ElementRef<'_>, ids: &Elements<'_>) {
+    fn navigation(
+        &mut self,
+        page: &mut Page,
+        base: &Url,
+        el: ElementRef<'_>,
+        ids: &Elements<'_>,
+        hidden: bool,
+    ) {
         let Some(raw) = el.attr("href").map(str::trim) else {
             return;
         };
-        let label = name(el, ids);
+        let (content, differs) = if el.value().name() == "area" {
+            (normalize(attr(el, "alt")), false)
+        } else {
+            collect_text(el, true)
+        };
+        let visible = (differs && !hidden).then(|| text(el, false));
+        let wording = visible.as_deref().unwrap_or(&content);
+        let textless = content.is_empty() && wording.is_empty();
+        let override_name =
+            aria_name(el, ids).or_else(|| content.is_empty().then(|| normalize(attr(el, "title"))));
+        let accessible = override_name.as_deref().unwrap_or(&content);
+        if !hidden && generic_anchor(wording) {
+            self.report("link.generic-anchor", format!("{wording} ({raw})"));
+        } else if (hidden || accessible != wording) && generic_anchor(accessible) {
+            self.report("link.generic-anchor", format!("{accessible} ({raw})"));
+        }
+        let label = override_name.unwrap_or(content);
         if raw.is_empty() || raw == "#" {
             self.report("link.empty-href", &label);
         }
         if label.is_empty() {
             self.report("link.empty-anchor", raw);
         } else {
-            let lower = label.to_lowercase();
-            if matches!(
-                lower.trim_end_matches(['.', '!', '…', '›', '→']).trim_end(),
-                "click"
-                    | "click here"
-                    | "here"
-                    | "read more"
-                    | "learn more"
-                    | "find out more"
-                    | "more"
-                    | "more info"
-                    | "more information"
-                    | "link"
-                    | "this link"
-                    | "details"
-                    | "view more"
-            ) {
-                self.report("link.generic-anchor", format!("{label} ({raw})"));
-            }
             self.limit(
                 "link.long-anchor",
                 label.chars().count(),
@@ -434,6 +493,9 @@ impl Audit<'_> {
         }
         if matches!(url.scheme(), "http" | "https") {
             let internal = url.host_str() == self.url.host_str();
+            if !hidden && internal && textless && !label.is_empty() && el.value().name() == "a" {
+                self.report("link.no-anchor-text", raw);
+            }
             if token(attr(el, "rel"), "nofollow") {
                 if internal {
                     self.report("link.internal-nofollow", &url);
@@ -452,7 +514,14 @@ impl Audit<'_> {
     }
 
     fn image(&mut self, el: ElementRef<'_>) {
-        let src = attr(el, "src");
+        let src = ["src", "srcset"]
+            .into_iter()
+            .map(|key| attr(el, key))
+            .find(|s| !s.is_empty())
+            .unwrap_or("img");
+        if attr(el, "title").is_empty() {
+            self.report("image.missing-title", src);
+        }
         let alt = normalize(attr(el, "alt"));
         if el.attr("alt").is_none() {
             self.report("image.missing-alt", src);
@@ -463,13 +532,14 @@ impl Audit<'_> {
                 self.report("image.empty-alt", src);
             }
         } else {
-            self.limit(
-                "image.long-alt",
-                alt.chars().count(),
-                "max",
-                100,
-                "characters",
-            );
+            let length = alt.chars().count();
+            let max = self.threshold("image.long-alt", "max", 100);
+            if length > max {
+                self.report(
+                    "image.long-alt",
+                    format!("{length} characters (max {max}) {src}"),
+                );
+            }
             let lower = alt.to_lowercase();
             if matches!(
                 lower.as_str(),
@@ -493,7 +563,7 @@ impl Audit<'_> {
         if el.value().name() == "input" && matches!(kind.as_str(), "hidden" | "submit" | "reset") {
             return;
         }
-        if !name(el, ids).is_empty() {
+        if !control_name(el, ids).is_empty() {
             return;
         }
         let id = attr(el, "id");
@@ -731,7 +801,7 @@ pub fn analyze(url: &Url, html: &Html, options: &Options) -> (Page, Vec<Finding>
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if !hidden => {
                 headings.record(&mut audit, &mut page, el)
             }
-            "a" | "area" => audit.navigation(&mut page, base, el, &ids),
+            "a" | "area" => audit.navigation(&mut page, base, el, &ids, hidden),
             "link" => related(&mut page, base, el),
             "img" => {
                 if !hidden {
@@ -976,6 +1046,100 @@ mod tests {
                 assert!(!run(&html, &settings).1.iter().any(|r| r == rule));
             }
         }
+    }
+
+    fn evidence<'a>(findings: &'a [Finding], rule: &str) -> Vec<&'a str> {
+        findings
+            .iter()
+            .filter(|f| f.rule == rule)
+            .map(|f| f.evidence.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn checks_visible_wording_once_and_preserves_accessible_names() {
+        let html = Html::parse_document(
+            r#"
+            <a href="/one" aria-label="Read the guide"><b>Here</b></a>
+            <a href="/two" aria-labelledby="label">Click here!</a>
+            <span id="label">Open the handbook</span>
+            <a href="/three" aria-label="More">Learn more</a>
+            <a href="/four" aria-label="Details">Full schedule</a>
+            <a href="/five">Here<img alt="Open the guide"></a>
+            <div hidden><a href="/hidden" aria-label="Menu">Here</a></div>
+            <a href="/six">Here<span hidden> extra</span> today</a>"#,
+        );
+        let url = Url::parse("https://example.org").unwrap();
+        let (page, findings) = analyze(&url, &html, &Options::new());
+        assert_eq!(page.links[0].text, "Read the guide");
+        assert_eq!(page.links[1].text, "Open the handbook");
+        assert_eq!(
+            evidence(&findings, "link.generic-anchor"),
+            [
+                "Here (/one)",
+                "Click here! (/two)",
+                "Learn more (/three)",
+                "Details (/four)",
+                "Here (/five)"
+            ]
+        );
+    }
+
+    #[test]
+    fn flags_only_named_internal_anchors_without_text_or_image_alternatives() {
+        let html = Html::parse_document(
+            r#"
+            <a href="/menu" aria-label="Menu"><svg></svg></a>
+            <a href="http://example.org/help" aria-labelledby="label"><img alt=" "></a>
+            <span id="label">Help</span>
+            <a href="next" title="Next"><span hidden>hidden</span></a>
+            <a href="/logo" aria-labelledby="logo"></a><img id="logo" alt="Home">
+            <a hidden href="/hidden" aria-label="Menu"></a>
+            <a href="/unnamed"><img></a>
+            <a href="/picture" aria-label="Photo"><img alt="River"></a>
+            <a href="/icon" title="Reports"><span aria-hidden="true">Reports</span></a>
+            <a href="https://other.example/" title="External"></a>
+            <a href="mailto:help@example.org" title="Email"></a>
+            <area href="/map" title="Map">"#,
+        );
+        let url = Url::parse("https://example.org").unwrap();
+        let (_, findings) = analyze(&url, &html, &Options::new());
+        assert_eq!(
+            evidence(&findings, "link.no-anchor-text"),
+            ["/menu", "http://example.org/help", "next", "/logo"]
+        );
+        assert_eq!(evidence(&findings, "link.empty-anchor"), ["/unnamed"]);
+    }
+
+    #[test]
+    fn identifies_missing_image_titles_and_long_alternatives_by_source() {
+        let html = Html::parse_document(
+            r#"
+            <img src="one.png" srcset="other.png 2x" alt="café">
+            <img srcset="two.png 2x" alt="five!" title="  ">
+            <img src="three.png" alt="abc" title="Photo"><img alt="">"#,
+        );
+        let url = Url::parse("https://example.org").unwrap();
+        let (_, findings) = analyze(
+            &url,
+            &html,
+            &toml::from_str(
+                r#"["image.long-alt"]
+            max=3"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            evidence(&findings, "image.missing-title"),
+            ["one.png", "two.png 2x", "img"]
+        );
+        assert_eq!(
+            evidence(&findings, "image.long-alt"),
+            [
+                "4 characters (max 3) one.png",
+                "5 characters (max 3) two.png 2x"
+            ]
+        );
     }
 
     #[test]

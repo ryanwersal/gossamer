@@ -129,6 +129,39 @@ fn rule_registry_and_example_are_consistent() {
 }
 
 #[test]
+fn optional_image_and_anchor_advice_respects_presets_and_overrides() {
+    let url = Url::parse("https://example.org/").unwrap();
+    let html = scraper::Html::parse_document(
+        r#"<a href="/home" aria-label="Home"><img src="logo.png" alt=""></a>"#,
+    );
+    let advice = |settings: &str| {
+        let config: Config = toml::from_str(settings).unwrap();
+        let (_, _, _, policy) = config.compile(&engine::rules()).unwrap();
+        let (_, mut findings) = gossamer::page::analyze(&url, &html, &policy.options);
+        policy.apply(&mut findings).unwrap();
+        findings
+            .into_iter()
+            .filter(|f| {
+                matches!(
+                    f.rule.as_str(),
+                    "image.missing-title" | "link.no-anchor-text"
+                )
+            })
+            .map(|f| f.rule)
+            .collect::<Vec<_>>()
+    };
+    assert!(advice("").is_empty());
+    assert_eq!(
+        advice("[rules]\npreset='all'"),
+        ["image.missing-title", "link.no-anchor-text"]
+    );
+    assert_eq!(
+        advice("[rules]\n'image.missing-title'='info'"),
+        ["image.missing-title"]
+    );
+}
+
+#[test]
 fn page_rules_separate_image_headings_and_navigation_from_main_copy() {
     let url = Url::parse("https://example.org/docs/topic/docs/").unwrap();
     let html = scraper::Html::parse_document(
