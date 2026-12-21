@@ -1,8 +1,9 @@
 # Link checks
 
-Pass all source strings and resolved target URLs to `links::check`. Findings belong
-to the source and include the target in the evidence. Repeated copies of the
-same source and target produce one finding. The checker does not discover links.
+Use `links::check_crawl` for site crawls and `links::check` for standalone checks.
+Each finding belongs to the source and includes the target in the evidence.
+Repeated copies of the same source and target produce one finding. The checker
+does not discover links.
 
 At each hop the checker removes the fragment and looks in `Site.responses`.
 A recorded failure is final. A recorded success can validate a fragment against
@@ -85,8 +86,30 @@ including via redirects. Use network egress controls for additional isolation.
 
 | Rule | Default | Meaning |
 | --- | --- | --- |
-| `links.broken` | error | Failed request, unaccepted failure status, malformed redirect, loop or exceeded hop limit |
+| `links.external-4xx` | error | A remote probe during a site crawl ended in a 4xx response other than an access block |
+| `links.external-5xx` | error | A remote probe during a site crawl ended in a 5xx response |
+| `links.broken` | error | Transport failure, recorded or standalone HTTP failure, invalid redirect, loop or exceeded hop limit |
 | `links.blocked` | warn | Access denied by policy or HTTP 401, 403, 407, 429 or 451 |
 | `links.missing-fragment` | error | The destination document lacks the requested anchor |
 
-Severity is assigned by the caller through the rule registry.
+## Updating rules and baselines
+
+Site crawls now classify external HTTP failures by the final response after
+redirects, HEAD fallback and retries. For example, a 503 followed by a 404
+produces one `links.external-4xx` finding per source and original target.
+Access blocks still use `links.blocked`. Accepted statuses and skipped hosts
+produce no finding. This change adds no requests.
+
+Existing `links.broken` overrides no longer cover these two cases. Set each
+severity independently under `[rules]` or in the relevant path overrides.
+
+```toml
+[rules]
+"links.external-4xx" = "error"
+"links.external-5xx" = "warn"
+```
+
+Baseline comparisons use the source URL, rule ID and evidence. The new IDs
+can make previously known failures appear new. Review those findings and
+refresh the baseline from a crawl with the same probe settings. Update any
+report filters that previously matched only `links.broken`.

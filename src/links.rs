@@ -18,6 +18,8 @@ use tokio::sync::{OnceCell, Semaphore};
 use url::{Host, Url};
 
 const BROKEN: &str = "links.broken";
+const EXTERNAL_4XX: &str = "links.external-4xx";
+const EXTERNAL_5XX: &str = "links.external-5xx";
 const MISSING: &str = "links.missing-fragment";
 const BLOCKED: &str = "links.blocked";
 
@@ -26,6 +28,16 @@ pub const RULES: &[Rule] = &[
         BROKEN,
         "error",
         "Link destination failed or could not be reached",
+    ),
+    Rule::new(
+        EXTERNAL_4XX,
+        "error",
+        "External link returned an HTTP 4xx client error during a crawl",
+    ),
+    Rule::new(
+        EXTERNAL_5XX,
+        "error",
+        "External link returned an HTTP 5xx server error during a crawl",
     ),
     Rule::new(
         MISSING,
@@ -102,11 +114,12 @@ impl Default for Config {
 
 type Issue = (&'static str, String);
 
-fn status_issue(status: u16) -> Issue {
-    let rule = if matches!(status, 401 | 403 | 407 | 429 | 451) {
-        BLOCKED
-    } else {
-        BROKEN
+fn status_issue(status: u16, external_crawl: bool) -> Issue {
+    let rule = match status {
+        401 | 403 | 407 | 429 | 451 => BLOCKED,
+        400..=499 if external_crawl => EXTERNAL_4XX,
+        500..=599 if external_crawl => EXTERNAL_5XX,
+        _ => BROKEN,
     };
     (rule, format!("HTTP {status}"))
 }
@@ -227,7 +240,7 @@ async fn validate(
                 };
                 location.clone()
             } else if !(200..300).contains(&response.status) {
-                return Some(status_issue(response.status));
+                return Some(status_issue(response.status, false));
             } else {
                 let page = response.page.as_ref()?;
                 return if config.fragments {
@@ -543,7 +556,7 @@ impl<'a> Remote<'a> {
         } else if head && matches!(status, 400 | 403 | 404 | 405 | 501) {
             return Ok(Attempt::Fallback);
         } else {
-            let issue = status_issue(status);
+            let issue = status_issue(status, self.crawl_origin.is_some());
             if matches!(status, 408 | 425 | 429 | 500 | 502..=504) {
                 let after = headers
                     .get(header::RETRY_AFTER)
@@ -707,6 +720,15 @@ mod tests {
     }
 
     async fn serve(paths: &[&str], replies: &[(&str, &str)], config: &str) -> Vec<Finding> {
+        serve_with_root(paths, replies, config, None).await
+    }
+
+    async fn serve_with_root(
+        paths: &[&str],
+        replies: &[(&str, &str)],
+        config: &str,
+        root: Option<&Url>,
+    ) -> Vec<Finding> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = url(&format!("http://{}/", listener.local_addr().unwrap()));
         let settings: Config = toml::from_str(&format!(
@@ -737,12 +759,84 @@ mod tests {
             }
         };
         let site = Site::default();
+        let probe = async {
+            match root {
+                Some(root) => check_crawl(pairs, &site, &settings, root).await,
+                None => check(pairs, &site, &settings).await,
+            }
+        };
         let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(check(pairs, &site, &settings), server)
+            tokio::join!(probe, server)
         })
         .await
         .unwrap();
         result.unwrap()
+    }
+
+    #[tokio::test]
+    async fn crawl_reports_only_the_final_external_status_after_redirect_and_retry() {
+        let root = url("http://localhost/");
+        let replies = [
+            ("HEAD /start ", "302 Found\r\nLocation: /end\r\n\r\n"),
+            ("HEAD /end ", "503 Busy\r\nRetry-After: 0\r\n\r\n"),
+            ("HEAD /end ", "501 Not Implemented\r\n\r\n"),
+            ("GET /end ", "404 Missing\r\n\r\n"),
+        ];
+        let findings =
+            serve_with_root(&["/start", "/start"], &replies, "retries = 1", Some(&root)).await;
+        assert_eq!(findings.len(), 2);
+        for (i, finding) in findings.iter().enumerate() {
+            assert_eq!(finding.url, i.to_string());
+            assert_eq!(finding.rule, "links.external-4xx");
+            assert!(finding.evidence.ends_with("/start (HTTP 404)"));
+        }
+
+        let busy = ("HEAD / ", "503 Busy\r\nRetry-After: 0\r\n\r\n");
+        let findings = serve_with_root(&["/"], &[busy, busy], "retries = 1", Some(&root)).await;
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].rule, "links.external-5xx");
+
+        let standalone = serve(&["/"], &[busy], "retries = 0").await;
+        assert_eq!(standalone[0].rule, BROKEN);
+
+        let invalid = ("HEAD / ", "invalid status\r\n\r\n");
+        let failure = serve_with_root(&["/"], &[invalid], "retries = 0", Some(&root)).await;
+        assert_eq!(failure[0].rule, BROKEN);
+    }
+
+    #[tokio::test]
+    async fn crawl_preserves_blocks_and_host_exceptions() {
+        let root = url("http://localhost/");
+        for status in [401, 403, 407, 429, 451] {
+            let reply = format!("{status} Blocked\r\n\r\n");
+            let findings = serve_with_root(
+                &["/"],
+                &[("GET / ", &reply)],
+                "method = \"get\"\nretries = 0",
+                Some(&root),
+            )
+            .await;
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0].rule, BLOCKED);
+        }
+
+        let accept = r#"[hosts."127.0.0.1"]
+            accept = [503]"#;
+        let findings = serve_with_root(
+            &["/"],
+            &[("HEAD / ", "503 Busy\r\n\r\n")],
+            accept,
+            Some(&root),
+        )
+        .await;
+        assert!(findings.is_empty());
+        let skip = r#"[hosts."127.0.0.1"]
+            skip = true"#;
+        assert!(
+            serve_with_root(&["/"], &[], skip, Some(&root))
+                .await
+                .is_empty()
+        );
     }
 
     #[tokio::test]
