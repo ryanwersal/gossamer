@@ -581,7 +581,7 @@ impl Links {
             rel.split_ascii_whitespace()
                 .any(|v| v.eq_ignore_ascii_case(name))
         };
-        let href = href.trim();
+        let href = href.trim_ascii();
         let absolute = Url::parse(href).is_ok_and(|u| web(&u));
         let target = resolve(base, href);
         if rel("canonical") {
@@ -1133,13 +1133,13 @@ pub(crate) fn analyze_page(
         let base = doc
             .select(&BASE)
             .find(|e| !in_template(*e))
-            .and_then(|e| resolve(url, e.attr("href")?.trim()));
+            .and_then(|e| resolve(url, e.attr("href")?.trim_ascii()));
         let base = base.as_ref().unwrap_or(url);
         for e in doc.select(&METADATA) {
             if in_template(e) {
                 continue;
             }
-            let attr = |key: &str| e.attr(key).unwrap_or("").trim();
+            let attr = |key: &str| crate::page::attr(e, key);
             let outside = || {
                 !e.ancestors()
                     .filter_map(ElementRef::wrap)

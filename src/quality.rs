@@ -286,7 +286,7 @@ pub fn analyze(url: &Url, html: &Html, options: &Options) -> Vec<Finding> {
             };
             let parent = if tag == "base" { url } else { &base };
             let mut check = |raw: &str| {
-                if let Ok(target) = parent.join(raw.trim())
+                if let Ok(target) = parent.join(raw.trim_ascii())
                     && matches!(target.scheme(), "http" | "https")
                     && let Some(rule) = environment(&target)
                     && (target

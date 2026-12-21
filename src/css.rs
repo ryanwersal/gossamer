@@ -172,7 +172,7 @@ fn visit(
             }
             _ => continue,
         };
-        if !value.trim().is_empty()
+        if !value.trim_ascii().is_empty()
             && let Ok(url) = base.join(&value)
             && matches!(url.scheme(), "http" | "https" | "file")
         {

@@ -68,7 +68,7 @@ pub fn scan_files(sources: Vec<PathBuf>, root: Option<&Path>) -> Result<ScanResu
     let mut remote = Vec::new();
     for (source, base, targets) in links {
         for target in targets {
-            let href = target.trim();
+            let href = target.trim_ascii();
             let url = if href.starts_with("//") {
                 Url::parse(&format!("https:{href}"))
             } else {

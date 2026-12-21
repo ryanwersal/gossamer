@@ -207,8 +207,13 @@ fn normalize(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn attr<'a>(el: ElementRef<'a>, key: &str) -> &'a str {
-    el.attr(key).unwrap_or_default().trim()
+pub(crate) fn attr<'a>(el: ElementRef<'a>, key: &str) -> &'a str {
+    let value = el.attr(key).unwrap_or_default();
+    match key {
+        // Non-ASCII spaces in a URL are significant path characters.
+        "href" | "src" | "srcset" | "action" | "data" | "poster" => value.trim_ascii(),
+        _ => value.trim(),
+    }
 }
 
 fn token(value: &str, token: &str) -> bool {
@@ -482,7 +487,7 @@ impl Audit<'_> {
         ids: &Elements<'_>,
         hidden: bool,
     ) {
-        let Some(raw) = el.attr("href").map(str::trim) else {
+        let Some(raw) = el.attr("href").map(str::trim_ascii) else {
             return;
         };
         let (content, differs) = if el.value().name() == "area" {
@@ -949,6 +954,22 @@ mod tests {
             assert!(RULES.iter().any(|r| r.id == f.rule), "{}", f.rule);
         }
         (page, findings.into_iter().map(|f| f.rule).collect())
+    }
+
+    #[test]
+    fn url_attributes_preserve_non_ascii_spaces() {
+        let (page, _) = run(
+            r#"
+            <link rel="canonical" href=" /café&nbsp; ">
+            <a href=" /café&nbsp; ">Read</a>
+            <img src=" /café&nbsp; " alt=" Café ">
+        "#,
+            "",
+        );
+        let canonical = page.canonical.unwrap();
+        assert_eq!(canonical.path(), "/caf%C3%A9%C2%A0");
+        assert_eq!(page.links.len(), 3);
+        assert!(page.links.iter().all(|l| l.url == canonical));
     }
 
     #[test]

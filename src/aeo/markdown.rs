@@ -234,7 +234,7 @@ fn destinations(url: &Url, doc: &Html) -> Vec<Link> {
                 ),
                 _ => return None,
             };
-            if href.trim().is_empty() {
+            if href.trim_ascii().is_empty() {
                 return None;
             }
             let url = base.join(href).ok()?;
