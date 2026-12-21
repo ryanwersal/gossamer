@@ -20,7 +20,7 @@ use url::Url;
 struct Cli {
     #[arg(long, short, global = true)]
     config: Option<PathBuf>,
-    #[arg(long,global=true,default_value="text",value_parser=["text","json","csv","sarif"])]
+    #[arg(long,global=true,default_value="text",value_parser=["text","html","json","csv","sarif"])]
     format: String,
     #[arg(long, short, global = true)]
     output: Option<PathBuf>,

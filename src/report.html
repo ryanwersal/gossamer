@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="x-dns-prefetch-control" content="off">
+<title>Gossamer findings</title>
+<style>
+* { box-sizing:border-box }
+:root { --ink:#172f36; --accent:#006458; --muted:#476366; --line:#cfdedb }
+body { margin:auto; max-width:68rem; padding:clamp(1rem,4vw,3rem); background:#f4f8f7;
+  color:var(--ink); font:1rem/1.5 system-ui,sans-serif; overflow-wrap:anywhere }
+header { display:flex; flex-wrap:wrap; gap:1rem; align-items:center; justify-content:space-between;
+  border-bottom:1px solid var(--line); padding-bottom:1rem }
+header b { letter-spacing:.16em; font-size:.86rem; color:var(--accent) }
+h1 { margin:1.6rem 0 .5rem; letter-spacing:-.04em; font-size:clamp(1.8rem,5vw,2.8rem); line-height:1.15 }
+p, output, small { color:var(--muted) }
+p { margin:.5rem 0 }
+.filters, .pager { display:flex; flex-wrap:wrap; align-items:end; gap:.8rem }
+.filters { margin:1.5rem 0 1rem }
+label { min-width:0; font-size:.9rem; font-weight:650 }
+.filters label { flex:1 1 10rem }
+.filters label:first-child { flex:2 1 17rem }
+input, select, button { min-height:44px; background:white; color:var(--ink); font:1rem system-ui;
+  border:1px solid #829e99; border-radius:.45rem; padding:.5rem .7rem }
+input, select { width:100%; margin-top:.3rem }
+button, summary { cursor:pointer }
+button { color:var(--accent); font-weight:600 }
+button:disabled { opacity:.55; cursor:default }
+:focus-visible { outline:3px solid #175dbb; outline-offset:2px }
+output, .pager, .count { font-variant-numeric:tabular-nums }
+.pager { align-items:center; margin:.75rem 0; gap:.5rem }
+.pager input { width:5rem; margin:0 .3rem }
+.sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+section { margin-top:.8rem }
+details { background:white; border:1px solid var(--line); border-radius:.55rem; margin:.45rem 0 }
+summary { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:.85rem; border-radius:.55rem;
+  align-items:center; padding:1rem }
+summary::-webkit-details-marker { display:none }
+summary::before { content:"+"; font-size:1.3rem; color:var(--accent) }
+details[open] summary::before { content:"−" }
+summary:hover, details[open] summary, button:enabled:hover { background:#e4f3ee }
+strong { display:block; color:var(--accent); font-size:.88rem; margin-bottom:.2rem }
+.error { color:#a32e22 }
+.warn { color:#854600 }
+.count { text-align:right; font-weight:700 }
+small { display:block; font-weight:400 }
+.evidence, li { white-space:pre-wrap }
+.sources { padding:0 1rem }
+ol { padding-left:4rem }
+li { padding:.28rem; color:var(--muted) }
+a { color:#005e69; text-underline-offset:.18em }
+@media(max-width:36rem) {
+  .pager { gap:.35rem }
+  .pager button { padding-inline:.45rem; font-size:.9rem }
+  .pager label { font-size:.82rem }
+  .pager input { width:3.35rem; padding-inline:.25rem; margin-inline:.2rem }
+  summary { gap:.5rem; padding:.75rem }
+  .filters label { flex-basis:100% }
+  .sources { padding:0 .65rem }
+  ol { padding-left:3.5rem }
+}
+</style>
+</head>
+<body>
+<header><b>GOSSAMER</b><span>Audit report</span></header>
+<main>
+<h1 id="title">Findings</h1>
+<noscript>Enable JavaScript to view the findings in this file.</noscript>
+<p>Expand a group to see its sources. Web links open in a new tab.</p>
+<div class="filters">
+  <label>Search<input type="search" id="query" placeholder="Evidence, rule or source" autocomplete="off"></label>
+  <label>Scope<select id="scope"><option value="">All findings</option><option value="links">Link issues only</option></select></label>
+  <label>Rule<select id="rule"><option value="">All rules</option></select></label>
+  <label>Severity<select id="level"><option value="">All severities</option></select></label>
+  <button id="reset">Reset</button>
+</div>
+<output id="status" aria-live="polite"></output>
+<section id="groups" aria-label="Finding groups"></section>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const rows = JSON.parse(byId('data').textContent);
+const query = byId('query'), scope = byId('scope'), rule = byId('rule'), level = byId('level');
+const links = new Set(['links.broken', 'links.missing-fragment', 'redirect.internal-link']);
+const number = n => n.toLocaleString('en-US');
+const count = (n, noun) => number(n) + ' ' + noun + (n === 1 ? '' : 's');
+
+function element(tag, text = '') {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  return node;
+}
+
+function paginate(container, items, noun, list, render) {
+  const size = 50, pages = Math.ceil(items.length / size);
+  const previous = element('button', 'Previous'), next = element('button', 'Next');
+  const status = element('output');
+  status.className = 'sr-only';
+  status.setAttribute('aria-live', 'polite');
+  const input = element('input');
+  input.type = 'number';
+  input.min = 1;
+  input.max = pages;
+  let page = 1;
+  function show(n) {
+    page = Math.min(pages, Math.max(1, Math.trunc(n) || 1));
+    input.value = page;
+    if ((page === 1 && document.activeElement === previous) ||
+        (page === pages && document.activeElement === next)) input.focus();
+    previous.disabled = page === 1;
+    next.disabled = page === pages;
+    status.textContent = noun + ' page ' + number(page) + ' of ' + number(pages);
+    const start = (page - 1) * size;
+    if (list.tagName === 'OL') list.start = start + 1;
+    list.replaceChildren(...items.slice(start, start + size).map(render));
+  }
+  if (pages > 1) {
+    const bar = element('div'), label = element('label', noun + ' page');
+    bar.className = 'pager';
+    label.append(input, 'of ' + number(pages));
+    previous.onclick = () => show(page - 1);
+    next.onclick = () => show(page + 1);
+    input.onchange = () => show(input.valueAsNumber);
+    bar.append(previous, label, next, status);
+    container.append(bar);
+  }
+  container.append(list);
+  show(1);
+}
+
+function source(text) {
+  const li = element('li', text);
+  if (!/^https?:\/\//i.test(text)) return li;
+  let url;
+  try { url = new URL(text); } catch { return li; }
+  if (url.username || url.password) return li;
+  const a = element('a', text);
+  a.href = url.href;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  li.replaceChildren(a);
+  return li;
+}
+
+function group([id, severity, evidence, sources]) {
+  const details = element('details'), summary = element('summary'), description = element('span');
+  const heading = element('strong', severity.toUpperCase() + ' · ' + id);
+  if (severity === 'error' || severity === 'warn') heading.className = severity;
+  const message = element('span', evidence);
+  message.className = 'evidence';
+  description.append(heading, message);
+  const size = element('span', number(sources.length));
+  size.className = 'count';
+  size.append(element('small', sources.length === 1 ? 'source' : 'sources'));
+  summary.append(description, size);
+  details.append(summary);
+  details.ontoggle = () => {
+    if (!details.open || details.childElementCount > 1) return;
+    const body = element('div');
+    body.className = 'sources';
+    paginate(body, sources, 'Source', element('ol'), source);
+    details.append(body);
+  };
+  return details;
+}
+
+let pending;
+function draw() {
+  clearTimeout(pending);
+  const term = query.value.trim().toLowerCase();
+  const linksOnly = scope.value, selectedRule = rule.value, selectedLevel = level.value;
+  const includes = text => text.toLowerCase().includes(term);
+  const matches = [];
+  let total = 0;
+  for (const row of rows) {
+    const [id, severity, evidence, sources] = row;
+    if (linksOnly && !links.has(id)) continue;
+    if (selectedRule && selectedRule !== id) continue;
+    if (selectedLevel && selectedLevel !== severity) continue;
+    if (term && !includes(id) && !includes(evidence)) {
+      const subset = sources.filter(includes);
+      if (!subset.length) continue;
+      matches.push([id, severity, evidence, subset]);
+      total += subset.length;
+    } else {
+      matches.push(row);
+      total += sources.length;
+    }
+  }
+  byId('status').textContent = count(total, 'finding') + ' in ' + count(matches.length, 'group');
+  const groups = byId('groups');
+  groups.replaceChildren();
+  if (total) paginate(groups, matches, 'Group', element('div'), group);
+  else groups.append(element('p', rows.length ? 'No matches. Change the filters or reset.' : 'No findings.'));
+}
+
+byId('title').textContent = count(rows.reduce((n, row) => n + row[3].length, 0), 'finding');
+for (const id of [...new Set(rows.map(row => row[0]))].sort()) rule.add(new Option(id, id));
+for (const severity of new Set(rows.map(row => row[1]))) level.add(new Option(severity, severity));
+for (const select of [rule, level, scope]) select.onchange = draw;
+query.oninput = () => {
+  clearTimeout(pending);
+  pending = setTimeout(draw, 120);
+};
+byId('reset').onclick = () => {
+  query.value = scope.value = rule.value = level.value = '';
+  draw();
+  query.focus();
+};
+draw();
+</script>
+</body>
+</html>

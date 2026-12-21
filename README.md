@@ -85,9 +85,10 @@ Use a new crawl to compare deployments. Use `lint` to inspect the same captured 
 ```sh
 gossamer crawl --baseline .gossamer/before.json --fail-on warn
 gossamer diff .gossamer/before.json .gossamer/after.json
+gossamer lint .gossamer/site.db --format html -o .gossamer/report.html
 ```
 
-[Reports](docs/report.md) support text, JSON, CSV and SARIF. Baselines are JSON arrays. Exit status 0 means the configured gate passed, 1 means findings reached the threshold, and 2 means a configuration or execution failure. Set `fail_on` at the top of the TOML file to `error` (default), `warn`, `info` or `never`. The CLI flag `--fail-on` takes precedence for one run.
+[Reports](docs/report.md) support text, HTML, JSON, CSV and SARIF. Open an HTML report locally to filter issues and expand each group of identical findings to see all sources. Grouping happens after baseline filtering and leaves CI exit status unchanged. Baselines are JSON arrays. Exit status 0 means the configured gate passed, 1 means findings reached the threshold, and 2 means a configuration or execution failure. Set `fail_on` at the top of the TOML file to `error` (default), `warn`, `info` or `never`. The CLI flag `--fail-on` takes precedence for one run.
 
 ## Control a staging crawl
 

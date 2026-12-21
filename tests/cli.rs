@@ -67,6 +67,24 @@ fn baseline_and_diff_gate_only_new_local_errors() {
         assert_eq!(issues[0].evidence, "new.md");
     }
     run(&dir, &["diff", "after.json", "before.json"], 0);
+
+    let html = run(
+        &dir,
+        &[
+            "check",
+            "--offline",
+            "page.md",
+            "--baseline",
+            "before.json",
+            "--format",
+            "html",
+        ],
+        1,
+    );
+    let html = String::from_utf8(html).unwrap();
+    assert!(html.starts_with("<!doctype html>"));
+    assert!(html.contains("new.md"));
+    assert!(!html.contains("old.md"));
 }
 
 #[test]

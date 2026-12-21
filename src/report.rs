@@ -7,14 +7,15 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 
 /// Render findings without changing their assigned severities or input order
-/// (except for grouping in text reports).
+/// (except for grouping in text and HTML reports).
 pub fn format(findings: &[Finding], rules: &[Rule], format: &str) -> Result<String> {
     match format {
         "text" => Ok(text(findings, rules)),
+        "html" => html(findings, rules),
         "json" => Ok(serde_json::to_string_pretty(findings)?),
         "sarif" => Ok(serde_json::to_string_pretty(&sarif(findings, rules))?),
         "csv" => Ok(csv(findings)),
-        _ => bail!("unknown report format {format:?} (expected text, json, sarif or csv)"),
+        _ => bail!("unknown report format {format:?} (expected text, html, json, sarif or csv)"),
     }
 }
 
@@ -74,6 +75,35 @@ fn text(findings: &[Finding], rules: &[Rule]) -> String {
         }
     }
     out
+}
+
+fn html(findings: &[Finding], rules: &[Rule]) -> Result<String> {
+    let registry: BTreeMap<_, _> = rules.iter().map(|r| (r.id, r)).collect();
+    let mut groups = BTreeMap::new();
+    for f in findings {
+        let level = severity(f, registry.get(f.rule.as_str()).copied());
+        let key = (f.rule.as_str(), level, f.evidence.as_str());
+        groups
+            .entry(key)
+            .or_insert_with(Vec::new)
+            .push(f.url.as_str());
+    }
+    let mut rows: Vec<_> = groups
+        .into_iter()
+        .map(|((id, level, evidence), sources)| (id, level, evidence, sources))
+        .collect();
+    rows.sort_by_key(|(_, level, _, sources)| {
+        let priority = match *level {
+            "error" => 0,
+            "warn" => 1,
+            _ => 2,
+        };
+        (priority, std::cmp::Reverse(sources.len()))
+    });
+
+    // HTML parsers recognize script end tags even inside JSON strings.
+    let data = serde_json::to_string(&rows)?.replace('<', r"\u003c");
+    Ok(include_str!("report.html").replace("__DATA__", &data))
 }
 
 fn csv(findings: &[Finding]) -> String {
@@ -193,6 +223,66 @@ mod tests {
         let report = format(&[f], RULES, "text").unwrap();
         assert_eq!(report.lines().count(), 2);
         assert!(report.contains(r"https://example.org/a  Δ\r\n[error] fake\u{1b}[2J"));
+    }
+
+    #[test]
+    fn html_groups_by_exact_evidence_rule_and_effective_severity() {
+        let a = broken("a", "same");
+        let mut b = broken("b", "same");
+        b.severity = "warn".into();
+        let mut error = a.clone();
+        error.severity = "error".into();
+        let other = Finding::new("local.md", "custom.rule", "same");
+        let rows = html_data(&[a.clone(), b, a, error, other, broken("c", "same ")]);
+        assert_eq!(
+            rows,
+            json!([
+                ["links.target", "error", "same", ["https://example.org/a"]],
+                [
+                    "links.target",
+                    "warn",
+                    "same",
+                    [
+                        "https://example.org/a",
+                        "https://example.org/b",
+                        "https://example.org/a"
+                    ]
+                ],
+                ["custom.rule", "warn", "same", ["local.md"]],
+                ["links.target", "warn", "same ", ["https://example.org/c"]]
+            ])
+        );
+        assert_eq!(html_data(&[]), json!([]));
+    }
+
+    fn html_data(findings: &[Finding]) -> Value {
+        let report = format(findings, RULES, "html").unwrap();
+        let doc = scraper::Html::parse_document(&report);
+        let mut scripts = doc
+            .select(&scraper::Selector::parse("script").unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(scripts.len(), 2);
+        let data = scripts.remove(0);
+        assert_eq!(data.attr("type"), Some("application/json"));
+        serde_json::from_str(&data.text().collect::<String>()).unwrap()
+    }
+
+    #[test]
+    fn html_preserves_untrusted_fields_without_closing_the_data_block() {
+        let payload = "</ScRiPt><script>alert('x')</script><!--\nΔ & __DATA__";
+        let mut f = Finding::new("javascript:alert(1)", payload, payload);
+        f.severity = payload.into();
+        assert_eq!(
+            html_data(&[f]),
+            json!([[payload, payload, payload, ["javascript:alert(1)"]]])
+        );
+    }
+
+    #[test]
+    fn html_retains_large_source_lists() {
+        let findings = vec![broken("a", "same"); 110_000];
+        let rows = html_data(&findings);
+        assert_eq!(rows[0][3].as_array().unwrap().len(), findings.len());
     }
 
     #[test]

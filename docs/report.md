@@ -2,11 +2,12 @@
 
 `gossamer::report::format(findings, rules, format)` returns a string in memory.
 Pass the rule registry and findings with any severity overrides already applied.
-Unknown format names return an error. The four names are lowercase.
+Unknown format names return an error. The five names are lowercase.
 
 - `text` groups by severity and rule ID, with a count and every URL and evidence
   pair in input order within the group. Control characters are escaped to keep
   each finding on one line.
+- `html` creates a searchable, self-contained report. See below for filters.
 - `json` returns an array of findings in input order. Use this for baselines.
 - `csv` writes a header of `url,rule,evidence,severity` and one record per finding.
   Records end in CRLF. Fields containing commas, quotes or line breaks are
@@ -17,9 +18,29 @@ Unknown format names return an error. The four names are lowercase.
   the rule description or ID. CI viewers that require repository paths may
   show web URLs without inline source annotations.
 
-Text and SARIF use the registry default for an empty severity, then `warn` for
+Text, HTML and SARIF use the registry default for an empty severity, then `warn` for
 unknown rules. SARIF maps `error`, `warn` and `info` to `error`, `warning` and
 `note`. JSON and CSV preserve the original fields.
+
+## Exploring an HTML report
+
+Run `gossamer lint site.db --format html -o report.html` and open the file
+in a browser with JavaScript enabled. The report works offline. Each group
+shares an exact rule ID, effective severity and evidence string. Errors appear
+first, then warnings and informational findings. Larger groups appear first
+within each severity. Counts include repeated occurrences of the same URL.
+
+Combine severity and rule filters with **Link issues only** to focus on
+`links.broken`, `links.missing-fragment` and `redirect.internal-link`.
+Search is case-insensitive. A rule or evidence match keeps the whole group.
+Otherwise only matching source rows contribute to the displayed count.
+Use **Reset** to restore all findings.
+
+Press Enter or Space on a group to expand it. Groups and sources each have
+50 entries per page. Use Previous, Next or the page number to navigate.
+The file contains every row, even when filtered. Treat it as sensitive.
+Only HTTP(S) source URLs without credentials are clickable. Opening a link
+visits that page in a new tab.
 
 ## Comparing runs
 
