@@ -8,7 +8,17 @@ run = "cargo fmt"
 run = "cargo fmt --check"
 
 [tasks.lint]
-run = "cargo clippy --locked --all-targets -- -D warnings"
+env = { CARGO_BUILD_WARNINGS = "deny" }
+run = "cargo clippy --locked --all-targets"
+
+[tasks."docs:check"]
+env = { RUSTDOCFLAGS = "-Dwarnings" }
+run = "cargo doc --locked --no-deps"
+
+[tasks.audit]
+description = "Check locked dependencies against RustSec and reject unexpected sources"
+tools = { "cargo-deny" = "0.22.3" }
+run = "cargo deny --locked check advisories sources"
 
 [tasks.test]
 run = "cargo test --locked"
@@ -21,10 +31,11 @@ run = "python -B -m unittest discover -s tools"
 run = "cargo test --locked many_paths -- --ignored --nocapture"
 
 [tasks.check]
-description = "Check formatting, lint and run tests"
+description = "Check formatting, lints, documentation and tests"
 run = [
   { task = "fmt:check" },
   { task = "lint" },
+  { task = "docs:check" },
   { task = "test" },
   { task = "test:tools" },
 ]

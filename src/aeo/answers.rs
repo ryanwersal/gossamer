@@ -69,8 +69,10 @@ fn restriction(value: &str, header: bool) -> Option<&'static str> {
         {
             return Some("nosnippet");
         }
-        static ZERO: LazyLock<regex::Regex> =
-            LazyLock::new(|| regex::Regex::new(r"(?:^|\s)max-snippet\s*:\s*0+(?:\s|$)").unwrap());
+        static ZERO: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(r"(?:^|\s)max-snippet\s*:\s*0+(?:\s|$)")
+                .expect("valid snippet pattern")
+        });
         if ZERO.is_match(directive) {
             return Some("max-snippet:0");
         }
@@ -201,7 +203,7 @@ fn has_target(el: ElementRef<'_>) -> bool {
 
 pub fn analyze(url: &Url, html: &Html, response: &Response, _options: &Options) -> Vec<Finding> {
     static SIGNALS: LazyLock<Selector> = LazyLock::new(|| {
-        Selector::parse("meta,script,article,main,[role=main],[itemprop~='articleBody'],[data-nosnippet],h2,h3,details,[itemtype]").unwrap()
+        Selector::parse("meta,script,article,main,[role=main],[itemprop~='articleBody'],[data-nosnippet],h2,h3,details,[itemtype]").expect("valid answer signal selector")
     });
     let mut findings = Vec::new();
     let mut report = |rule: &str, evidence: &str| {

@@ -64,7 +64,7 @@ fn text(findings: &[Finding], rules: &[Rule]) -> String {
             id.escape_debug(),
             group.len()
         )
-        .unwrap();
+        .expect("writing to a String is infallible");
         for finding in group {
             writeln!(
                 out,
@@ -72,7 +72,7 @@ fn text(findings: &[Finding], rules: &[Rule]) -> String {
                 finding.url.escape_debug(),
                 finding.evidence.escape_debug()
             )
-            .unwrap();
+            .expect("writing to a String is infallible");
         }
     }
     out

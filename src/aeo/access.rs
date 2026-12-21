@@ -75,7 +75,7 @@ impl PathRule {
         };
         let mut chunks = tail.split('*');
         if exact.is_some() {
-            let Some(before) = rest.strip_suffix(chunks.next_back().unwrap()) else {
+            let Some(before) = rest.strip_suffix(chunks.next_back().unwrap_or_default()) else {
                 return false;
             };
             rest = before;

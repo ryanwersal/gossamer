@@ -744,7 +744,8 @@ fn elements(root: ElementRef<'_>) -> impl Iterator<Item = (ElementRef<'_>, bool)
 }
 
 pub fn analyze(url: &Url, html: &Html, options: &Options) -> (Page, Vec<Finding>) {
-    static BODY: LazyLock<Selector> = LazyLock::new(|| Selector::parse("body").unwrap());
+    static BODY: LazyLock<Selector> =
+        LazyLock::new(|| Selector::parse("body").expect("valid body selector"));
     let mut page = Page::default();
     let mut audit = Audit {
         url,

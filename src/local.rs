@@ -295,7 +295,7 @@ fn read(path: &Path) -> Result<Document> {
 
 fn extract_urls(text: &str, links: &mut Vec<String>) {
     static URL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?i)\bhttps?://[^\s<>"']+"#).unwrap());
+        LazyLock::new(|| Regex::new(r#"(?i)\bhttps?://[^\s<>"']+"#).expect("valid URL pattern"));
     for found in URL.find_iter(text) {
         let mut url = found
             .as_str()

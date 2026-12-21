@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use gossamer::{

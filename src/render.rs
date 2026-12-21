@@ -16,7 +16,8 @@ const LIMIT: usize = 8 * 1024 * 1024;
 
 /// Cheap prefilter. The caller decides whether rendering improved the page.
 pub fn candidate(page: &Page, html: &str) -> bool {
-    static SCRIPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)<script[\s>]").unwrap());
+    static SCRIPT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i-u)<script[\s>]").expect("valid script pattern"));
     page.words < 50 && (page.h1.trim().is_empty() || page.words < 10) && SCRIPT.is_match(html)
 }
 
@@ -98,8 +99,9 @@ where
             .kill_on_drop(true)
             .spawn()
             .context("cannot start Node.js (see docs/render.md)")?;
-        let mut pipe = child.stdin.take().unwrap();
-        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut pipe = child.stdin.take().context("renderer stdin unavailable")?;
+        let mut lines =
+            BufReader::new(child.stdout.take().context("renderer stdout unavailable")?).lines();
         send(&mut pipe, (url, budget.as_millis(), ready), &[]).await?;
         let slots = tokio::sync::Semaphore::new(6);
         let mut pending = FuturesUnordered::new();

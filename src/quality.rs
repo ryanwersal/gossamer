@@ -220,7 +220,8 @@ pub fn analyze(url: &Url, html: &Html, options: &Options) -> Vec<Finding> {
             if !declarations.insert(kind) {
                 report(&format!("document.multiple-{kind}"), kind);
             } else if kind == "base"
-                && let Ok(target) = url.join(el.attr("href").unwrap())
+                && let Some(href) = el.attr("href")
+                && let Ok(target) = url.join(href)
                 && !target.cannot_be_a_base()
             {
                 if matches!(target.scheme(), "https" | "http") && target.origin() != url.origin() {
