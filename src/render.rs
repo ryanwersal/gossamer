@@ -154,6 +154,10 @@ where
             status.code() != Some(5),
             "invalid render readiness CSS selector"
         );
+        ensure!(
+            status.code() != Some(6),
+            "browser navigated away from the requested URL"
+        );
         ensure!(status.code() != Some(3), "render timed out");
         ensure!(
             status.code() != Some(2),
@@ -194,6 +198,45 @@ mod tests {
             assert!(error.to_string().contains("HTTP(S)"));
             assert!(!error.to_string().contains("secret"));
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Node.js, Playwright and Chromium"]
+    async fn local_browser_navigation() -> Result<()> {
+        let url = Url::parse("https://example.test/a/?page=1#start")?;
+        for (original, allowed) in [
+            ("<script>location.replace('/b/?page=1')</script>", false),
+            ("<script>location.replace('/no-marker/')</script>", false),
+            (
+                "<script>history.replaceState(null, '', '?page=2')</script><h1>Changed</h1>",
+                false,
+            ),
+            (
+                "<script>location.hash = 'end'</script><h1>Original page</h1>",
+                true,
+            ),
+        ] {
+            let result = render_when(&url, 3, Some("h1"), |target| async move {
+                let html = match target.path() {
+                    "/a/" => original,
+                    "/b/" => "<h1>Other page</h1>",
+                    "/no-marker/" => "<p>Other page</p>",
+                    path => panic!("unexpected request to {path}"),
+                };
+                Ok((
+                    200,
+                    BTreeMap::from([("content-type".into(), "text/html".into())]),
+                    html.as_bytes().to_vec(),
+                ))
+            })
+            .await;
+            if allowed {
+                assert!(result?.unwrap().contains("<h1>Original page</h1>"));
+            } else {
+                assert!(result.unwrap_err().to_string().contains("navigated away"));
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]
