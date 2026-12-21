@@ -6,8 +6,8 @@ fetch resources, run scripts, compute styles or measure rendered pixel widths.
 
 ## Thresholds
 
-Each rule reads a nonnegative integer from its own TOML table. Missing,
-negative or noninteger settings use the defaults. Equality passes. Character
+Each threshold uses a nonnegative integer in its own TOML table. Omit the
+setting to keep its default. The CLI rejects invalid settings. Equality passes. Character
 counts use Unicode scalar values after whitespace normalization.
 
 | Rule | Setting | Default | Measure |

@@ -10,9 +10,31 @@ use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
 use url::Url;
 
+#[derive(Clone, Copy, Default, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum FailOn {
+    #[default]
+    Error,
+    Warn,
+    Info,
+    Never,
+}
+
+impl FailOn {
+    pub fn matches(self, severity: &str) -> bool {
+        match self {
+            Self::Error => severity == "error",
+            Self::Warn => matches!(severity, "warn" | "error"),
+            Self::Info => matches!(severity, "info" | "warn" | "error"),
+            Self::Never => false,
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub fail_on: FailOn,
     pub crawl: Crawl,
     plugins: Plugins,
     pub auth: Auth,
@@ -35,6 +57,12 @@ struct Custom {
     severity: String,
     min_count: Option<usize>,
     max_count: Option<usize>,
+}
+impl Custom {
+    fn minimum(&self) -> usize {
+        self.min_count
+            .unwrap_or(usize::from(self.max_count.is_none()))
+    }
 }
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -60,17 +88,45 @@ fn validate(severity: &str) -> Result<()> {
 
 fn validate_options(id: &str, options: &toml::Table) -> Result<()> {
     for (key, value) in options {
-        let valid = match key.as_str() {
-            "max" | "min" | "max_pixels" => value.as_integer().is_some_and(|n| n >= 0),
-            "include_same_host" | "include_nonindexable" | "ignore_when_all_noindex" => {
-                value.is_bool()
-            }
-            "include_hidden" if id == "link.empty-anchor" => value.is_bool(),
-            "agents" if id == "aeo.access" => value.as_table().is_some_and(|t| {
+        let valid = match (id, key.as_str()) {
+            ("title.too-short" | "description.too-short" | "content.thin", "min")
+            | ("title.too-wide" | "description.too-wide", "max_pixels")
+            | (
+                "title.too-long"
+                | "description.too-long"
+                | "h1.too-long"
+                | "h2.too-long"
+                | "image.long-alt"
+                | "link.long-anchor"
+                | "link.high-internal"
+                | "link.high-external"
+                | "page.large"
+                | "image.large"
+                | "http.slow"
+                | "url.long"
+                | "url.deep"
+                | "url.parameters"
+                | "graph.depth"
+                | "geo.llms-large",
+                "max",
+            ) => value.as_integer().is_some_and(|n| n >= 0),
+            ("link.localhost", "include_same_host")
+            | ("link.empty-anchor", "include_hidden")
+            | ("canonical.noindex", "ignore_when_all_noindex")
+            | (
+                "graph.depth"
+                | "graph.orphan"
+                | "duplicate.title"
+                | "duplicate.description"
+                | "duplicate.h1"
+                | "duplicate.content",
+                "include_nonindexable",
+            ) => value.is_bool(),
+            ("aeo.access", "agents") => value.as_table().is_some_and(|t| {
                 t.values()
                     .all(|v| matches!(v.as_str(), Some("allow" | "block" | "ignore")))
             }),
-            "agents" => value
+            ("geo.bot-blocked", "agents") => value
                 .as_array()
                 .is_some_and(|a| a.iter().all(toml::Value::is_str)),
             _ => false,
@@ -87,6 +143,14 @@ impl Config {
             let text = std::fs::read_to_string(path)
                 .with_context(|| format!("reading {}", path.display()))?;
             let mut table: toml::Table = toml::from_str(&text)?;
+            // A severity string overrides only that field, even across extends.
+            if let Some(rules) = table.get_mut("rules").and_then(toml::Value::as_table_mut) {
+                for (id, rule) in rules.iter_mut() {
+                    if id != "preset" && rule.is_str() {
+                        *rule = toml::Table::from_iter([("severity".into(), rule.clone())]).into();
+                    }
+                }
+            }
             let Some(base) = table.remove("extends") else {
                 return Ok(table);
             };
@@ -178,23 +242,40 @@ impl Config {
                 validate(s)?;
                 *level = s.into();
             }
-            validate_options(&id, &table)?;
-            options.insert(id, table);
+            if !table.is_empty() {
+                validate_options(&id, &table)?;
+                options.insert(id, table);
+            }
         }
         let mut overrides = vec![];
         for o in self.overrides {
+            ensure!(
+                !o.paths.is_empty() && o.paths.iter().all(|path| !path.trim().is_empty()),
+                "override requires nonempty paths"
+            );
             for (id, level) in &o.rules {
                 ensure!(levels.contains_key(id), "unknown rule {id}");
                 validate(level)?;
             }
             overrides.push((patterns(&o.paths)?, o.rules));
         }
+        let aeo = self.plugins.aeo.unwrap_or(true);
+        if !aeo {
+            for rule in crate::aeo::rules() {
+                if let Some(level) = levels.get_mut(rule.id) {
+                    *level = "off".into();
+                }
+                for (_, settings) in &mut overrides {
+                    settings.remove(rule.id);
+                }
+            }
+        }
         Ok((
             self.crawl,
             self.auth,
             self.links,
             Policy {
-                aeo: self.plugins.aeo.unwrap_or(true),
+                aeo,
                 levels,
                 options,
                 overrides,
@@ -205,15 +286,41 @@ impl Config {
 }
 
 impl Policy {
+    pub fn severity(&self, id: &str, source: Option<&str>) -> Result<&str> {
+        let level = self
+            .levels
+            .get(id)
+            .with_context(|| format!("unregistered rule {id}"))?;
+        if let Some(source) = source
+            && !self.overrides.is_empty()
+        {
+            let url = Url::parse(source).ok();
+            let path = url.as_ref().map(Url::path).unwrap_or(source);
+            for (glob, settings) in self.overrides.iter().rev() {
+                if let Some(level) = settings.get(id)
+                    && glob.is_match(path)
+                {
+                    return Ok(level);
+                }
+            }
+        }
+        Ok(level)
+    }
+
+    pub fn custom_rules(&self) -> impl Iterator<Item = (&str, String)> {
+        self.custom.iter().map(|(rule, _)| {
+            let mut description = format!("{} min_count={}", rule.selector, rule.minimum());
+            if let Some(max) = rule.max_count {
+                description.push_str(&format!(" max_count={max}"));
+            }
+            (rule.id.as_str(), description)
+        })
+    }
+
     pub fn check(&self, url: &Url, html: &Html, findings: &mut Vec<Finding>) {
         for (rule, sel) in &self.custom {
             let count = html.select(sel).count();
-            if count
-                < rule
-                    .min_count
-                    .unwrap_or(usize::from(rule.max_count.is_none()))
-                || count > rule.max_count.unwrap_or(usize::MAX)
-            {
+            if count < rule.minimum() || count > rule.max_count.unwrap_or(usize::MAX) {
                 findings.push(Finding::new(
                     url,
                     &rule.id,
@@ -224,22 +331,7 @@ impl Policy {
     }
     pub fn apply(&self, findings: &mut Vec<Finding>) -> Result<()> {
         for f in findings.iter_mut() {
-            let mut level = self
-                .levels
-                .get(&f.rule)
-                .with_context(|| format!("unregistered rule {}", f.rule))?;
-            if !self.overrides.is_empty() {
-                let url = Url::parse(&f.url).ok();
-                let path = url.as_ref().map(Url::path).unwrap_or(&f.url);
-                for (glob, overrides) in &self.overrides {
-                    if let Some(s) = overrides.get(&f.rule)
-                        && glob.is_match(path)
-                    {
-                        level = s
-                    }
-                }
-            }
-            f.severity = level.clone();
+            f.severity = self.severity(&f.rule, Some(&f.url))?.to_owned();
         }
         findings.retain(|f| f.severity != "off");
         findings.sort_unstable();

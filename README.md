@@ -87,7 +87,7 @@ gossamer crawl --baseline .gossamer/before.json --fail-on warn
 gossamer diff .gossamer/before.json .gossamer/after.json
 ```
 
-[Reports](docs/report.md) support text, JSON, CSV and SARIF. Baselines are JSON arrays. Exit status 0 means the configured gate passed, 1 means findings reached the threshold, and 2 means a configuration or execution failure. The default threshold is `error`. Use `info`, `warn` or `never` to change it.
+[Reports](docs/report.md) support text, JSON, CSV and SARIF. Baselines are JSON arrays. Exit status 0 means the configured gate passed, 1 means findings reached the threshold, and 2 means a configuration or execution failure. Set `fail_on` at the top of the TOML file to `error` (default), `warn`, `info` or `never`. The CLI flag `--fail-on` takes precedence for one run.
 
 ## Control a staging crawl
 
@@ -119,14 +119,15 @@ password_env = "GOSSAMER_PASSWORD"
 
 ## Tune rules
 
-Use stable IDs to turn checks on or off and override severity by path. The `all` preset includes every informational check. The default `recommended` preset skips repeated heading text, multiple H2s, empty image alternatives, missing image titles and named links without anchor text. Start with `none` for an allowlist.
+Set any rule to `off`, `info`, `warn` or `error`. For example, promote the informational `page.large` check to an error for a 1 MB budget and keep it advisory under `/docs/`. The severity appears in reports. The separate `fail_on` setting controls when CI fails.
 
 ```toml
 extends = "team.toml"
+fail_on = "error"
 
 [rules]
-preset = "all"
-"title.missing" = "error"
+preset = "recommended"
+"page.large" = { max = 1000000, severity = "error" }
 "image.empty-alt" = "off"
 
 [rules."title.too-long"]
@@ -134,8 +135,8 @@ severity = "warn"
 max = 65
 
 [[overrides]]
-paths = ["/legal/**"]
-rules = { "content.thin" = "off" }
+paths = ["/docs/**"]
+rules = { "page.large" = "info" }
 
 [[custom_rules]]
 id = "site.share-image"
@@ -144,7 +145,18 @@ min_count = 1
 severity = "warn"
 ```
 
-`extends` resolves relative to the current configuration. Tables merge recursively. Arrays and scalar values replace inherited values. Omit the line for a standalone configuration. The last matching path override wins. Custom selectors accept `min_count` and `max_count`. To prohibit a selector set `max_count = 0`.
+Omit `extends` for a standalone file. Inherited paths resolve relative to the configuration file. Tables merge recursively and arrays replace earlier arrays. A rule string such as `"page.large" = "error"` changes only severity, preserving an inherited byte limit. Unknown IDs, invalid levels and options the rule cannot use fail before scanning.
+
+The default `recommended` preset skips repeated heading text, multiple H2s, empty image alternatives, missing image titles and named links without anchor text. Choose `all` for every built-in or `none` for an allowlist. Per-rule severity overrides the preset. The last matching path override for that rule wins. Overrides match the source URL path without its query or the reported local filename. A `*` can span slashes. A disabled plugin stays off. Custom selectors accept `min_count` and `max_count`. To prohibit a selector set `max_count = 0`.
+
+Inspect the effective policy without fetching anything. Omit `--path` for global settings.
+
+```sh
+gossamer rules --path /docs/guide/
+gossamer explain page.large --path /docs/guide/
+```
+
+After a policy change, run `lint` on a snapshot without a baseline to see all promotions. `diff` uses the saved severities. A severity change alone does not count as a new finding.
 
 | Check families | Reference |
 | --- | --- |

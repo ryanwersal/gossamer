@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use gossamer::{
     Finding,
-    config::Config,
+    config::{Config, FailOn},
     engine::{self, Audit},
     links, local, report,
 };
@@ -24,8 +24,9 @@ struct Cli {
     format: String,
     #[arg(long, short, global = true)]
     output: Option<PathBuf>,
-    #[arg(long,global=true,value_parser=["error","warn","info","never"],default_value="error")]
-    fail_on: String,
+    /// Override fail_on from the configuration (default error).
+    #[arg(long, global = true, value_enum)]
+    fail_on: Option<FailOn>,
     #[arg(long, global = true)]
     baseline: Option<PathBuf>,
     /// Check recorded answers against this crawl or snapshot.
@@ -59,21 +60,39 @@ enum Command {
         #[arg(long)]
         offline: bool,
     },
-    /// Compare two JSON reports and show new findings.
+    /// Compare two JSON reports and show new findings at their saved severities.
     Diff { before: PathBuf, after: PathBuf },
     /// Write a starter configuration.
     Init,
-    /// List built-in checks and default severities.
+    /// List checks and their configured severities.
     Rules {
         #[arg(long,value_parser=["aeo"])]
         plugin: Option<String>,
+        /// Include overrides for this URL or path.
+        #[arg(long)]
+        path: Option<String>,
     },
-    /// Describe a built-in check.
-    Explain { id: String },
+    /// Describe a check and show its configured severity and settings.
+    Explain {
+        id: String,
+        /// Include overrides for this URL or path.
+        #[arg(long)]
+        path: Option<String>,
+    },
 }
 
 fn read(path: &Path) -> Result<Vec<Finding>> {
-    Ok(serde_json::from_slice(&fs::read(path)?)?)
+    let findings: Vec<Finding> = serde_json::from_slice(&fs::read(path)?)?;
+    for (i, f) in findings.iter().enumerate() {
+        ensure!(
+            matches!(f.severity.as_str(), "info" | "warn" | "error"),
+            "{} finding {} has invalid severity {:?}",
+            path.display(),
+            i + 1,
+            f.severity
+        );
+    }
+    Ok(findings)
 }
 
 #[tokio::main]
@@ -92,32 +111,10 @@ async fn run() -> Result<bool> {
     let start = Instant::now();
     let cli = Cli::parse();
     let path = cli.config.as_deref().unwrap_or(Path::new("gossamer.toml"));
-    let rules = engine::rules();
-    match &cli.command {
-        Command::Init => {
-            use std::io::Write;
-            fs::File::create_new(path)?.write_all(include_bytes!("../gossamer.example.toml"))?;
-            return Ok(false);
-        }
-        Command::Rules { .. } | Command::Explain { .. } => {
-            let rules = match &cli.command {
-                Command::Rules { plugin: Some(_) } => gossamer::aeo::rules().collect(),
-                _ => rules,
-            };
-            let mut count = 0;
-            for r in &rules {
-                if let Command::Explain { id } = &cli.command
-                    && id != r.id
-                {
-                    continue;
-                }
-                println!("{:36} {:6} {}", r.id, r.severity, r.description);
-                count += 1;
-            }
-            ensure!(count > 0, "unknown rule");
-            return Ok(false);
-        }
-        _ => {}
+    if matches!(cli.command, Command::Init) {
+        use std::io::Write;
+        fs::File::create_new(path)?.write_all(include_bytes!("../gossamer.example.toml"))?;
+        return Ok(false);
     }
     ensure!(
         cli.citations.is_none()
@@ -129,6 +126,8 @@ async fn run() -> Result<bool> {
     } else {
         Config::default()
     };
+    let rules = engine::rules();
+    let fail_on = cli.fail_on.unwrap_or(config.fail_on);
     let (mut crawl, auth, mut probes, policy) = config.compile(&rules)?;
     ensure!(
         policy.aeo || (!cli.aeo && cli.citations.is_none()),
@@ -143,6 +142,47 @@ async fn run() -> Result<bool> {
             "--aeo requires crawl, lint or diff"
         );
         crawl.probe_llms = true;
+    }
+    let show = |id: &str, description: &str, path: &Option<String>| -> Result<()> {
+        let level = policy.severity(id, path.as_deref())?;
+        println!("{id:36} {level:6} {description}");
+        Ok(())
+    };
+    match &cli.command {
+        Command::Rules { plugin, path } => {
+            if plugin.is_some() {
+                for rule in gossamer::aeo::rules() {
+                    show(rule.id, rule.description, path)?;
+                }
+            } else {
+                for rule in &rules {
+                    show(rule.id, rule.description, path)?;
+                }
+                for (id, description) in policy.custom_rules() {
+                    show(id, &description, path)?;
+                }
+            }
+            return Ok(false);
+        }
+        Command::Explain { id, path } => {
+            let description = rules
+                .iter()
+                .find(|rule| rule.id == id)
+                .map(|rule| rule.description.to_owned())
+                .or_else(|| {
+                    policy
+                        .custom_rules()
+                        .find(|(key, _)| key == id)
+                        .map(|(_, desc)| desc)
+                })
+                .with_context(|| format!("unknown rule {id}"))?;
+            show(id, &description, path)?;
+            if let Some(options) = policy.options.get(id) {
+                print!("{}", toml::to_string(options)?);
+            }
+            return Ok(false);
+        }
+        _ => {}
     }
     let policy = Arc::new(policy);
     let mut findings = match cli.command {
@@ -244,13 +284,5 @@ async fn run() -> Result<bool> {
         println!("{output}")
     }
     eprintln!("{} findings", findings.len());
-    let rank = |s: &str| match s {
-        "error" => 3,
-        "warn" => 2,
-        "info" => 1,
-        _ => 4,
-    };
-    Ok(findings
-        .iter()
-        .any(|f| rank(&f.severity) >= rank(&cli.fail_on)))
+    Ok(findings.iter().any(|f| fail_on.matches(&f.severity)))
 }

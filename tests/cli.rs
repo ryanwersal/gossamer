@@ -72,6 +72,11 @@ fn baseline_and_diff_gate_only_new_local_errors() {
 #[test]
 fn diff_reports_warnings_even_when_the_gate_passes() {
     let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("gossamer.toml"),
+        "[rules]\n\"title.too-wide\"='error'",
+    )
+    .unwrap();
     fs::write(dir.path().join("before.json"), "[]").unwrap();
     let mut warning = Finding::new("https://example.org/", "title.too-wide", "wide");
     warning.severity = "warn".into();
@@ -89,4 +94,171 @@ fn diff_reports_warnings_even_when_the_gate_passes() {
             expected
         );
     }
+}
+
+#[test]
+fn inherited_limits_and_path_severities_drive_replay_and_inspection() {
+    use gossamer::{Response, http::Download, snapshot::Snapshot};
+    use url::Url;
+
+    let dir = tempdir().unwrap();
+    let root = Url::parse("https://example.org/").unwrap();
+    let db =
+        Snapshot::create(&dir.path().join("site.db"), &root, &Default::default(), &[]).unwrap();
+    for path in ["/", "/docs/guide?q=1", "/docs/archive/"] {
+        db.save(
+            &root.join(path).unwrap(),
+            &Download {
+                response: Response {
+                    status: 200,
+                    elapsed_ms: 150,
+                    ..Default::default()
+                },
+                body: String::new(),
+            },
+            None,
+        )
+        .unwrap();
+    }
+    db.finish(None, "", &[]).unwrap();
+    fs::write(
+        dir.path().join("base.toml"),
+        r#"
+        [rules]
+        preset = "none"
+        "http.slow" = { max = 100, severity = "info" }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("gossamer.toml"),
+        r#"
+        extends = "base.toml"
+        [rules]
+        "http.slow" = "error"
+        [[overrides]]
+        paths = ["/docs/**"]
+        rules = { "http.slow" = "warn" }
+        [[overrides]]
+        paths = ["/docs/archive/**"]
+        rules = { "http.slow" = "off" }
+    "#,
+    )
+    .unwrap();
+    let lint = ["lint", "site.db", "--format", "json"];
+    let issues: Vec<Finding> = serde_json::from_slice(&run(&dir, &lint, 1)).unwrap();
+    assert_eq!(issues.len(), 2);
+    assert_eq!(issues[0].severity, "error");
+    assert_eq!(issues[1].severity, "warn");
+    let explain = run(&dir, &["explain", "http.slow", "--path", &issues[1].url], 0);
+    let text = String::from_utf8(explain).unwrap();
+    assert!(text.contains("warn") && text.contains("max = 100"));
+    let listed = String::from_utf8(run(&dir, &["rules", "--path", "/docs/archive/"], 0)).unwrap();
+    assert_eq!(
+        listed
+            .lines()
+            .find(|l| l.starts_with("http.slow"))
+            .unwrap()
+            .split_whitespace()
+            .nth(1),
+        Some("off")
+    );
+    let sarif: serde_json::Value =
+        serde_json::from_slice(&run(&dir, &["lint", "site.db", "--format", "sarif"], 1)).unwrap();
+    assert_eq!(sarif["runs"][0]["results"][0]["level"], "error");
+}
+
+#[test]
+fn configured_gate_is_independent_of_report_severity_and_cli_takes_precedence() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("page.md"), "[x](gone.md)").unwrap();
+    fs::write(
+        dir.path().join("base.toml"),
+        "[rules]\n'local.missing-file'='info'",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("gossamer.toml"),
+        r#"
+        extends = "base.toml"
+        fail_on = "info"
+        [rules."local.missing-file"]
+    "#,
+    )
+    .unwrap();
+    let check = ["check", "--offline", "page.md", "--format", "json"];
+    let bytes = run(&dir, &check, 1);
+    let issues: Vec<Finding> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(issues[0].severity, "info");
+    assert_eq!(
+        run(&dir, &[&check[..], &["--fail-on", "warn"]].concat(), 0),
+        bytes
+    );
+}
+
+#[test]
+fn invalid_setting_for_a_rule_is_an_error_even_during_inspection() {
+    let dir = tempdir().unwrap();
+    for config in [
+        "fail_on = 'off'",
+        "[rules]\n'http.slow' = 'fatal'",
+        "[rules.'title.too-long']\nmax_pixels = 100",
+        "[rules.'title.missing']\nmax = 1",
+        "[rules.'content.thin']\nmin = -1",
+        "[rules.'link.high-external']\ninclude_hidden = true",
+        "[rules.'robots.blocked']\nagents = ['*']",
+        "[[overrides]]\npaths=[]\nrules={}",
+        "[[overrides]]\npaths=[' ']\nrules={}",
+    ] {
+        fs::write(dir.path().join("gossamer.toml"), config).unwrap();
+        run(&dir, &["rules"], 2);
+    }
+}
+
+#[test]
+fn inspection_respects_disabled_plugins_and_custom_selector_bounds() {
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("gossamer.toml"),
+        r#"
+        [plugins]
+        aeo = false
+        [[custom_rules]]
+        id = "site.banner"
+        severity = "info"
+        selector = ".banner"
+        max_count = 0
+        [[overrides]]
+        paths = ["/docs/**"]
+        rules = { "aeo.access" = "error", "site.banner" = "error" }
+    "#,
+    )
+    .unwrap();
+    let rules = run(
+        &dir,
+        &["rules", "--plugin", "aeo", "--path", "/docs/guide"],
+        0,
+    );
+    assert!(
+        String::from_utf8(rules)
+            .unwrap()
+            .lines()
+            .all(|line| line.split_whitespace().nth(1) == Some("off"))
+    );
+    let custom = run(
+        &dir,
+        &["explain", "site.banner", "--path", "/docs/guide"],
+        0,
+    );
+    let custom = String::from_utf8(custom).unwrap();
+    assert!(custom.contains("error") && custom.contains(".banner min_count=0 max_count=0"));
+}
+
+#[test]
+fn invalid_saved_severity_is_a_report_error_even_with_the_gate_disabled() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("a.json"), "[]").unwrap();
+    let bad = [Finding::new("page.md", "test", "bad")];
+    fs::write(dir.path().join("b.json"), serde_json::to_vec(&bad).unwrap()).unwrap();
+    run(&dir, &["diff", "a.json", "b.json", "--fail-on", "never"], 2);
 }

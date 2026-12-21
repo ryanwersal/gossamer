@@ -23,6 +23,11 @@ unknown rules. SARIF maps `error`, `warn` and `info` to `error`, `warning` and
 
 ## Comparing runs
 
+The CLI expects each saved finding to have severity `info`, `warn` or `error`.
+It applies the configured `fail_on` threshold to the new findings in `diff`
+using the levels saved in the second report. To evaluate a different rule
+policy, run `lint` on the snapshot without `--baseline`.
+
 ```rust
 use gossamer::{Finding, report};
 

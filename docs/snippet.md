@@ -25,8 +25,8 @@ max_pixels = 600
 max_pixels = 1000
 ```
 
-Use a nonnegative integer. Zero flags any positive rounded width. Missing,
-negative or noninteger settings use the default. A width equal to the limit
+Use a nonnegative integer. Zero flags any positive rounded width. Omit the
+setting to keep its default. The CLI rejects invalid settings. A width equal to the limit
 passes. Empty and whitespace-only fields pass both checks.
 
 ## Interpretation
