@@ -1,6 +1,6 @@
 [package]
 name = "gossamer"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 description = "Concurrent SEO linter and link checker"
 repository = "https://github.com/ryanwersal/gossamer"
