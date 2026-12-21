@@ -37,7 +37,7 @@ To try a single command, run `mise exec github:ryanwersal/gossamer@0.1.3 -- goss
 
 ## Development
 
-Use `mise run check` for formatting, Clippy and tests. `mise run build` compiles the release binary. `mise run package` also checks the documentation and creates an archive in `target/`. Linux build hosts need a C compiler, pkg-config and OpenSSL development headers. SQLite is bundled.
+Use `mise run check` for formatting, strict Clippy and rustdoc checks, Rust tests and tooling tests. Run `mise run audit` for the separate RustSec and dependency source checks. `mise run build` compiles the release binary. `mise run package` also checks the documentation and creates an archive in `target/`. Linux build hosts need a C compiler, pkg-config and OpenSSL development headers. SQLite is bundled.
 
 Run `mise run coverage` for a clean LLVM report in `target/llvm-cov/html/index.html`. CI publishes the report and requires 90% line coverage. This metric includes Rust unit tests inside source files. Integration test files and the optional JavaScript helper are excluded.
 
@@ -150,7 +150,7 @@ Omit `extends` for a standalone file. Inherited paths resolve relative to the co
 
 The default `recommended` preset skips repeated heading text, multiple H2s, empty image alternatives, missing image titles and named links without anchor text. Choose `all` for every built-in or `none` for an allowlist. Per-rule severity overrides the preset. The last matching path override for that rule wins. Overrides match the source URL path without its query or the reported local filename. A `*` can span slashes. A disabled plugin stays off. Custom selectors accept `min_count` and `max_count`. To prohibit a selector set `max_count = 0`.
 
-Inspect the effective policy without fetching anything. Omit `--path` for global settings.
+Inspect the effective policy without fetching anything. `explain` lists available fields, accepted types, preset membership and the plugin when applicable. Omit `--path` for global settings.
 
 ```sh
 gossamer rules --path /docs/guide/
@@ -166,7 +166,9 @@ After a policy change, run `lint` on a snapshot without a baseline to see all pr
 | Depth, duplicate groups, orphans, redirects, language alternates and sitemaps | [Site graph](docs/graph.md) |
 | Local files, HTTP probes, fragments and asset references | [Local files](docs/local.md), [network policies](docs/links.md), [CSS](docs/css.md) |
 
-For native checks, add a `Check` entry in [checks.rs](src/checks.rs) with rule metadata and an evaluator over the shared response. Registration, severity, overrides and reporting follow from that entry. Group checks requiring the same HTML traversal in a module and export its rule list through [engine::rules](src/engine.rs). Use synthetic fixtures for passing and failing cases.
+See the [Rust audit and rule authoring guide](docs/rust-audit.md) for the extension contract, test plan and measured tradeoffs.
+
+For native checks, add a `Check` entry in [checks.rs](src/checks.rs) with rule metadata and an evaluator over the shared response. Declare supported fields with `.settings(...)`, attach a compiled group with `.plugin("name")` and use `.optional()` to keep advice out of the recommended preset. Registration, severity, overrides and reporting follow from that entry. Group checks requiring the same HTML traversal in a module and export its rule list through [engine::rules](src/engine.rs). Use synthetic fixtures for passing and failing cases.
 
 ## Check links
 
