@@ -46,7 +46,7 @@ These checks use recorded responses. Configure their severity under `[rules]`.
 | Rule | Interpretation |
 | --- | --- |
 | `markdown.alternate-broken` | A declared export returned an HTTP error, excluding authentication, access, timeout and rate-limit responses. Reported on each referring page. |
-| `markdown.alternate-format` | An explicit Markdown request returned HTTP 200 with an incompatible media type, such as HTML. Plain text is accepted. A missing type alone is inconclusive. |
+| `markdown.alternate-format` | An explicit Markdown request returned HTTP 200 with an incompatible media type or an HTML document. Plain text is accepted. A missing type alone is inconclusive. |
 | `markdown.html-fallback` | An HTML document was served instead of Markdown. |
 | `markdown.empty` | No readable content remains. |
 | `markdown.encoding` | NUL or replacement characters suggest damaged text. |

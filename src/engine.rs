@@ -101,13 +101,14 @@ struct Analysis {
 
 fn markdown_body(url: &Url, file: &Download) -> bool {
     let r = &file.response;
-    r.status == 200
-        && r.error.is_none()
-        && if r.markdown_requested {
-            aeo::markdown::compatible(r)
-        } else {
-            aeo::markdown_path(url) || http::is_markdown(r)
-        }
+    if r.status != 200 || r.error.is_some() {
+        return false;
+    }
+    if r.markdown_requested {
+        aeo::markdown::compatible(r)
+    } else {
+        aeo::markdown_path(url) || http::is_markdown(r)
+    }
 }
 
 fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis {
@@ -381,6 +382,7 @@ impl Audit {
             self.findings.extend(aeo::markdown::check_alternates(
                 &self.alternates,
                 &self.site,
+                &self.markdown,
                 links.max_redirects,
             ));
             self.findings.extend(aeo::analyze(

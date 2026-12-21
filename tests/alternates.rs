@@ -52,6 +52,7 @@ async fn exercise(alternates: bool, aeo: bool) {
         <link rel="alternate" type="text/markdown" href="/ordinary">
         <link rel="alternate" type="text/markdown" href="/shared-error">
         <link rel="alternate" type="text/markdown" href="/redirect-shared">
+        <link rel="alternate" type="text/markdown" href="/disguised">
         <link rel="alternate" type="text/markdown" href="{}/wrong">
         <link rel="alternate" type="text/markdown" href="{}/outside">
         <link rel="alternate" type="text/markdown" href="#self">
@@ -72,6 +73,7 @@ async fn exercise(alternates: bool, aeo: bool) {
         "/previous",
         "/gone",
         "/redirect-shared",
+        "/disguised",
     ];
     let mut pending = HashSet::from(["/", "/robots.txt", "/sitemap.xml", "/ordinary"]);
     pending.insert("/shared-error");
@@ -110,6 +112,7 @@ async fn exercise(alternates: bool, aeo: bool) {
                 "/gone" | "/shared-error" => ("410 Gone", "text/plain", ""),
                 "/read?lang=en" => ("200 OK", "text/markdown", "# Welcome\n"),
                 "/wrong" => ("200 OK", "text/html", "<a href='/trap'>HTML</a>"),
+                "/disguised" => ("200 OK", "text/markdown", "<!doctype html><html></html>"),
                 _ => panic!("unexpected request {path}"),
             };
             let reply = format!(
@@ -135,7 +138,7 @@ async fn exercise(alternates: bool, aeo: bool) {
     };
     assert!(pending.is_empty(), "missing requests: {pending:?}");
     issues.retain(|f| f.rule.starts_with("markdown.alternate-"));
-    assert_eq!(issues.len(), if enabled { 4 } else { 0 }, "{issues:?}");
+    assert_eq!(issues.len(), if enabled { 5 } else { 0 }, "{issues:?}");
     if enabled {
         let redirected: HashSet<_> = issues
             .iter()
@@ -156,9 +159,11 @@ async fn exercise(alternates: bool, aeo: bool) {
         assert_eq!(broken.url, root);
         assert!(broken.evidence.contains(&format!("{root}read?lang=fr")));
         assert!(broken.evidence.contains("HTTP 404"));
-        let wrong = issue("markdown.alternate-format");
-        assert_eq!(wrong.url, root);
-        assert!(wrong.evidence.contains("/wrong"));
+        for path in ["/wrong", "/disguised"] {
+            assert!(issues.iter().any(|f| f.rule == "markdown.alternate-format"
+                && f.url == root
+                && f.evidence.contains(path)));
+        }
     }
 }
 

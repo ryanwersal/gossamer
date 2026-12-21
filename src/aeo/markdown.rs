@@ -66,6 +66,7 @@ pub(crate) fn compatible(response: &crate::Response) -> bool {
 pub(crate) fn check_alternates(
     targets: &BTreeMap<Url, BTreeSet<Url>>,
     site: &Site,
+    documents: &BTreeMap<Url, String>,
     max_redirects: u8,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
@@ -97,6 +98,12 @@ pub(crate) fn check_alternates(
                     "markdown.alternate-format",
                     format!("HTTP 200 {}", http::media_type(response)),
                 ),
+                200 if documents
+                    .get(&current)
+                    .is_some_and(|body| fallback(body.trim_start_matches('\u{feff}'))) =>
+                {
+                    ("markdown.alternate-format", "HTTP 200 HTML document".into())
+                }
                 _ => break,
             };
             let evidence = if &current == target {
