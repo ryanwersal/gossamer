@@ -75,7 +75,7 @@ pub(crate) fn check_alternates(
             let Some(response) = site.responses.get(&current) else {
                 break;
             };
-            if response.error.is_some() {
+            if !response.markdown_requested || response.error.is_some() {
                 break;
             }
             let status = response.status;
@@ -93,7 +93,7 @@ pub(crate) fn check_alternates(
                 }
                 401 | 403 | 408 | 429 => break,
                 400..=599 => ("markdown.alternate-broken", format!("HTTP {status}")),
-                200 if response.markdown_requested && !compatible(response) => (
+                200 if !compatible(response) => (
                     "markdown.alternate-format",
                     format!("HTTP 200 {}", http::media_type(response)),
                 ),

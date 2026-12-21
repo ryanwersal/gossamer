@@ -234,7 +234,14 @@ impl Analysis {
 }
 
 impl Audit {
-    fn record(&mut self, url: Url, mut a: Analysis, scope: &Scope, c: &Crawl) -> Vec<Url> {
+    fn record(
+        &mut self,
+        url: Url,
+        mut a: Analysis,
+        scope: &Scope,
+        c: &Crawl,
+        policy: &Policy,
+    ) -> Vec<Url> {
         let mut targets = vec![];
         if let Some(next) = a.response.location.as_mut() {
             *next = scope.map(next);
@@ -282,7 +289,7 @@ impl Audit {
             if link.kind == "form" || !http::safe(&link.url) {
                 continue;
             }
-            if link.kind == "markdown-alternate" && c.markdown_alternates {
+            if link.kind == "markdown-alternate" && c.markdown_alternates && policy.aeo {
                 let mut target = scope.map(&link.url);
                 target.set_fragment(None);
                 if target != url && target.origin() == self.root.origin() {
@@ -293,13 +300,12 @@ impl Audit {
                 }
                 continue;
             }
-            if !c.assets
-                && link.kind != "markdown"
-                && !matches!(
-                    link.kind.as_str(),
-                    "a" | "canonical" | "hreflang" | "next" | "prev"
-                )
-            {
+            let discover = match link.kind.as_str() {
+                "markdown" | "a" | "canonical" | "hreflang" | "next" | "prev" => true,
+                "markdown-alternate" => !link.text.is_empty(),
+                _ => false,
+            };
+            if !c.assets && !discover {
                 continue;
             }
             link.url = scope.map(&link.url);
@@ -349,7 +355,7 @@ impl Audit {
             if policy.aeo && markdown_body(&url, &file) {
                 audit.markdown.insert(url.clone(), file.body);
             }
-            audit.record(url, result, &scope, c);
+            audit.record(url, result, &scope, c, policy);
         })?;
         Ok(audit)
     }
@@ -565,7 +571,7 @@ pub async fn crawl(
         if policy.aeo && markdown_body(&url, &file) {
             audit.markdown.insert(url.clone(), file.body);
         }
-        let urls = audit.record(url, result, &scope, c);
+        let urls = audit.record(url, result, &scope, c, &policy);
         if !capped {
             todo.extend(urls.into_iter().filter(|u| queued.insert(u.clone())));
         }

@@ -50,6 +50,8 @@ async fn exercise(alternates: bool, aeo: bool) {
         <link rel="alternate" type="text/markdown" href="/read?lang=fr">
         <link rel="alternate" type="text/markdown" href="/previous">
         <link rel="alternate" type="text/markdown" href="/ordinary">
+        <link rel="alternate" type="text/markdown" href="/shared-error">
+        <link rel="alternate" type="text/markdown" href="/redirect-shared">
         <link rel="alternate" type="text/markdown" href="{}/wrong">
         <link rel="alternate" type="text/markdown" href="{}/outside">
         <link rel="alternate" type="text/markdown" href="#self">
@@ -58,7 +60,7 @@ async fn exercise(alternates: bool, aeo: bool) {
         <link rel="alternate" type="text/plain" href="/plain">
         <link rel="alternate" href="/implicit.md">
         <link rel="preload" type="text/markdown" href="/preload">
-        </head><body id="self"><a href="/ordinary">Home</a></body>"##,
+        </head><body id="self"><a href="/ordinary">Home</a><a href="/shared-error">Missing</a></body>"##,
         origin(&production),
         origin(&other)
     );
@@ -69,8 +71,10 @@ async fn exercise(alternates: bool, aeo: bool) {
         "/wrong",
         "/previous",
         "/gone",
+        "/redirect-shared",
     ];
     let mut pending = HashSet::from(["/", "/robots.txt", "/sitemap.xml", "/ordinary"]);
+    pending.insert("/shared-error");
     if enabled {
         pending.extend(probes);
     }
@@ -102,7 +106,8 @@ async fn exercise(alternates: bool, aeo: bool) {
                     "text/plain",
                     "",
                 ),
-                "/gone" => ("410 Gone", "text/plain", ""),
+                "/redirect-shared" => ("302 Found\r\nLocation: /shared-error", "text/plain", ""),
+                "/gone" | "/shared-error" => ("410 Gone", "text/plain", ""),
                 "/read?lang=en" => ("200 OK", "text/markdown", "# Welcome\n"),
                 "/wrong" => ("200 OK", "text/html", "<a href='/trap'>HTML</a>"),
                 _ => panic!("unexpected request {path}"),
