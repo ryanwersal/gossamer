@@ -35,4 +35,4 @@ These checks describe published policy. They cannot verify enforcement, provider
 
 ## Benchmark
 
-Run `cargo test --offline -j 3 many_paths -- --ignored --nocapture`. The timer covers analysis of 10,000 distinct HTML paths against 101 rules and seven configured agents. Site construction is excluded. Parsing happens once and agents sharing a group reuse each page decision.
+Run `mise run test:aeo`. The timer covers analysis of 10,000 distinct HTML paths against 101 rules and seven configured agents. Site construction is excluded. Parsing happens once and agents sharing a group reuse each page decision.

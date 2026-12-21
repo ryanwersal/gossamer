@@ -1,0 +1,61 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: linux_amd64 }
+          - { runner: ubuntu-24.04-arm, target: linux_arm64 }
+          - { runner: macos-15, target: darwin_arm64 }
+          - { runner: macos-15-intel, target: darwin_amd64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5
+        with:
+          version: 2026.11.16
+      - run: mise run check
+      - run: mise run package:release
+        env:
+          TARGET: ${{ matrix.target }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.target }}
+          path: target/gossamer.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5
+        with:
+          version: 2026.11.16
+          install: false
+      - uses: actions/download-artifact@v6
+        with:
+          path: target/packages
+      - run: mise run publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  install:
+    needs: publish
+    uses: ./.github/workflows/install.yml
+    with:
+      tag: ${{ github.ref_name }}

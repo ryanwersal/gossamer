@@ -1,19 +1,45 @@
 [tools]
 rust = { version = "1.97.1", components = "rustfmt,clippy,llvm-tools-preview" }
 
+[tasks.fmt]
+run = "cargo fmt"
+
+[tasks."fmt:check"]
+run = "cargo fmt --check"
+
+[tasks.lint]
+run = "cargo clippy --locked --all-targets -- -D warnings"
+
+[tasks.test]
+run = "cargo test --locked"
+
+[tasks."test:tools"]
+tools = { python = "3.14.6" }
+run = "python -B -m unittest discover -s tools"
+
+[tasks."test:aeo"]
+run = "cargo test --locked many_paths -- --ignored --nocapture"
+
 [tasks.check]
+description = "Check formatting, lint and run tests"
 run = [
-  "cargo fmt --check",
-  "cargo clippy --locked --all-targets -- -D warnings",
-  "cargo test --locked",
+  { task = "fmt:check" },
+  { task = "lint" },
+  { task = "test" },
+  { task = "test:tools" },
 ]
 
 [tasks.build]
 run = "cargo build --locked --release"
 
+[tasks."build:reference"]
+run = "cargo build --locked --release --manifest-path target/reference/Cargo.toml"
+
 [tasks.package]
+description = "Smoke-test and archive the native release binary"
 depends = ["build"]
 run = [
+  "target/release/gossamer --version",
   "target/release/gossamer check --offline README.md docs",
   "target/release/gossamer rules --plugin aeo",
   "tar -czf target/gossamer.tar.gz -C target/release gossamer",
@@ -31,12 +57,31 @@ run = [
 description = "Benchmark the release CLI, optionally against a --baseline binary"
 depends = ["build"]
 tools = { python = "3.14.6" }
-run = [
-  "python -B -m unittest discover -s tools",
-  "python tools/perf.py",
-]
+run = "python tools/perf.py"
 
 [tasks."test:browser"]
 description = "Exercise the optional sandboxed Chromium helper with local fixtures"
 tools = { node = "24.24.0" }
 run = "cargo test --locked render::tests::local_browser -- --ignored"
+
+[tasks.release]
+description = "Release a patch, minor or major version and update Homebrew"
+usage = 'arg "<bump>" { choices "patch" "minor" "major" }'
+tools = { python = "3.14.6", gh = "2.106.0", jj = "0.48.0" }
+run = 'python tools/release.py release "$usage_bump"'
+
+[tasks."package:release"]
+description = "Verify the native binary against the release target and tag"
+depends = ["package"]
+tools = { python = "3.14.6" }
+run = "python tools/release.py verify"
+
+[tasks.publish]
+description = "Publish all four native archives from the release workflow"
+tools = { python = "3.14.6", gh = "2.106.0" }
+run = "python tools/release.py publish"
+
+[tasks.update-tap]
+description = "Sync the Homebrew cask to the latest published version"
+tools = { python = "3.14.6", gh = "2.106.0", jj = "0.48.0" }
+run = "python tools/release.py update-tap"

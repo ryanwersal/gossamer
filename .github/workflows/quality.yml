@@ -45,7 +45,7 @@ jobs:
       - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5
         with:
           version: 2026.11.16
-      - run: mise exec -- cargo build --locked --release --manifest-path target/reference/Cargo.toml
+      - run: mise run build:reference
       - run: mise run bench --baseline target/reference/target/release/gossamer
       - uses: actions/upload-artifact@v6
         if: always()

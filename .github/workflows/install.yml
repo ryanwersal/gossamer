@@ -1,7 +1,10 @@
 name: Release install
 on:
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       tag:
@@ -24,6 +27,9 @@ jobs:
           install: false
       - name: Install and run the published binary
         env:
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TAG: ${{ inputs.tag }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: mise exec "github:ryanwersal/gossamer@${TAG#v}" -- gossamer rules --plugin aeo
+        run: |
+          tool="github:ryanwersal/gossamer@${TAG#v}"
+          test "$(mise exec "$tool" -- gossamer --version)" = "gossamer ${TAG#v}"
+          mise exec "$tool" -- gossamer rules --plugin aeo
