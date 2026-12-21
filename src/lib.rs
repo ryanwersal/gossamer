@@ -61,6 +61,8 @@ pub struct Page {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Response {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub markdown_requested: bool,
     pub status: u16,
     pub headers: BTreeMap<String, String>,
     pub location: Option<Url>,

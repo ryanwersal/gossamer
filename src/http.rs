@@ -28,6 +28,7 @@ pub struct Crawl {
     pub robots: bool,
     pub assets: bool,
     pub probe_llms: bool,
+    pub markdown_alternates: bool,
     pub render: String,
     pub render_paths: Vec<String>,
     pub render_limit: usize,
@@ -53,6 +54,7 @@ impl Default for Crawl {
             robots: true,
             assets: true,
             probe_llms: false,
+            markdown_alternates: false,
             render: "off".into(),
             render_paths: vec![],
             render_limit: 10,
@@ -153,7 +155,7 @@ impl Http {
             retries: c.retries,
         })
     }
-    async fn request(&self, url: &Url) -> Result<reqwest::Response> {
+    async fn request(&self, url: &Url, markdown: bool) -> Result<reqwest::Response> {
         ensure!(
             safe(url) && url.origin() == self.root.origin(),
             "out-of-scope URL"
@@ -165,6 +167,9 @@ impl Http {
                 *next = Instant::now() + self.interval;
             }
             let mut request = self.client.get(url.clone());
+            if markdown {
+                request = request.header(reqwest::header::ACCEPT, "text/markdown");
+            }
             if let Some((u, p)) = &self.auth {
                 request = request.basic_auth(u, Some(p));
             }
@@ -192,15 +197,23 @@ impl Http {
     }
     pub async fn fetch(&self, url: &Url, document: bool) -> Download {
         let (response, bytes) = self.download(url, document).await;
-        let body = String::from_utf8(bytes)
-            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-        Download { response, body }
+        Download::decode(response, bytes)
+    }
+    pub(crate) async fn fetch_markdown(&self, url: &Url) -> Download {
+        let (response, bytes) = self.download_as(url, true, true).await;
+        Download::decode(response, bytes)
     }
     pub async fn download(&self, url: &Url, document: bool) -> (Response, Vec<u8>) {
-        let mut response = Response::default();
+        self.download_as(url, document, false).await
+    }
+    async fn download_as(&self, url: &Url, document: bool, markdown: bool) -> (Response, Vec<u8>) {
+        let mut response = Response {
+            markdown_requested: markdown,
+            ..Default::default()
+        };
         let started = Instant::now();
         let result: Result<Vec<u8>> = async {
-            let mut r = self.request(url).await?;
+            let mut r = self.request(url, markdown).await?;
             response.status = r.status().as_u16();
             for (k, v) in r.headers() {
                 if matches!(
@@ -242,7 +255,7 @@ impl Http {
             let retain = document
                 || is_html(&response)
                 || mime.starts_with("text/css")
-                || (self.read_markdown && mime.starts_with("text/markdown"));
+                || (self.read_markdown && is_markdown(&response));
             // Count a streamed image only when the headers cannot supply its size.
             if !retain && (length.is_some() || !mime.starts_with("image/")) {
                 return Ok(Vec::new());
@@ -270,18 +283,29 @@ impl Http {
     }
 }
 
+impl Download {
+    fn decode(response: Response, bytes: Vec<u8>) -> Self {
+        let body = String::from_utf8(bytes)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        Self { response, body }
+    }
+}
+
+pub(crate) fn media_type(r: &Response) -> &str {
+    r.headers
+        .get("content-type")
+        .and_then(|s| s.split(';').next())
+        .unwrap_or_default()
+        .trim()
+}
+
 pub fn is_html(r: &Response) -> bool {
-    r.headers.get("content-type").is_some_and(|s| {
-        matches!(
-            s.split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase()
-                .as_str(),
-            "text/html" | "application/xhtml+xml"
-        )
-    })
+    let mime = media_type(r);
+    mime.eq_ignore_ascii_case("text/html") || mime.eq_ignore_ascii_case("application/xhtml+xml")
+}
+
+pub(crate) fn is_markdown(r: &Response) -> bool {
+    media_type(r).eq_ignore_ascii_case("text/markdown")
 }
 
 #[cfg(test)]

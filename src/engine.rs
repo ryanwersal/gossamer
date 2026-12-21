@@ -85,6 +85,7 @@ pub struct Audit {
     sources: Vec<(String, Url)>,
     robots: String,
     markdown: BTreeMap<Url, String>,
+    alternates: BTreeMap<Url, BTreeSet<Url>>,
     production: Option<Url>,
 }
 struct Analysis {
@@ -94,14 +95,14 @@ struct Analysis {
 }
 
 fn markdown_body(url: &Url, file: &Download) -> bool {
-    file.response.status == 200
-        && file.response.error.is_none()
-        && (aeo::markdown_path(url)
-            || file
-                .response
-                .headers
-                .get("content-type")
-                .is_some_and(|s| s.starts_with("text/markdown")))
+    let r = &file.response;
+    r.status == 200
+        && r.error.is_none()
+        && if r.markdown_requested {
+            aeo::markdown::compatible(r)
+        } else {
+            aeo::markdown_path(url) || http::is_markdown(r)
+        }
 }
 
 fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis {
@@ -134,6 +135,14 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
                     .unwrap_or("")
             ),
         ))
+    }
+    // An export is a leaf. Even an HTML fallback must not expand the crawl.
+    if response.markdown_requested {
+        return Analysis {
+            response,
+            issues,
+            links,
+        };
     }
     let html = ((200..300).contains(&status) && response.error.is_none() && is_html(&response))
         .then(|| scraper::Html::parse_document(body));
@@ -273,6 +282,17 @@ impl Audit {
             if link.kind == "form" || !http::safe(&link.url) {
                 continue;
             }
+            if link.kind == "markdown-alternate" && c.markdown_alternates {
+                let mut target = scope.map(&link.url);
+                target.set_fragment(None);
+                if target != url && target.origin() == self.root.origin() {
+                    self.alternates
+                        .entry(target)
+                        .or_default()
+                        .insert(url.clone());
+                }
+                continue;
+            }
             if !c.assets
                 && link.kind != "markdown"
                 && !matches!(
@@ -317,6 +337,7 @@ impl Audit {
             sources: vec![],
             robots,
             markdown: BTreeMap::new(),
+            alternates: BTreeMap::new(),
             production: capture.production_origin,
         };
         db.visit(|url, file, rendered| {
@@ -344,6 +365,11 @@ impl Audit {
         self.findings
             .extend(graph::analyze(&self.root, &self.site, &policy.options));
         if policy.aeo {
+            self.findings.extend(aeo::markdown::check_alternates(
+                &self.alternates,
+                &self.site,
+                links.max_redirects,
+            ));
             self.findings.extend(aeo::analyze(
                 &self.root,
                 &self.robots,
@@ -405,6 +431,7 @@ pub async fn crawl(
         sources: vec![],
         robots: scope.robots.clone(),
         markdown: BTreeMap::new(),
+        alternates: BTreeMap::new(),
         production: c.production_origin.clone(),
     };
     let mut queued = HashSet::new();
@@ -415,13 +442,16 @@ pub async fn crawl(
     let permits = Semaphore::new(c.render_concurrency);
     let renders = AtomicUsize::new(0);
     let mut inflight = FuturesUnordered::new();
-    let worker = |url: Url| {
+    let worker = |url: Url, alternate: bool| {
         let policy = policy.clone();
         let (http, paths, permits, renders, scope) = (&http, &paths, &permits, &renders, &scope);
         async move {
-            let file = http
-                .fetch(&url, policy.aeo && aeo::markdown_path(&url))
-                .await;
+            let file = if alternate {
+                http.fetch_markdown(&url).await
+            } else {
+                http.fetch(&url, policy.aeo && aeo::markdown_path(&url))
+                    .await
+            };
             let (url, file, policy, mut result) = tokio::task::spawn_blocking(move || {
                 let result = analyze(&url, &file, &file.body, &policy);
                 (url, file, policy, result)
@@ -481,6 +511,7 @@ pub async fn crawl(
     };
     let mut admitted = 0;
     let mut capped = false;
+    let mut alternate = false;
     loop {
         while inflight.len() < c.concurrency
             && let Some(url) = todo.pop_front()
@@ -503,9 +534,21 @@ pub async fn crawl(
                 break;
             }
             admitted += 1;
-            inflight.push(worker(url));
+            inflight.push(worker(url, alternate));
         }
         let Some(next) = inflight.next().await else {
+            // A snapshot holds one representation per URL. Ordinary navigation wins.
+            if policy.aeo && !alternate && !capped && !audit.alternates.is_empty() {
+                alternate = true;
+                todo.extend(
+                    audit
+                        .alternates
+                        .keys()
+                        .filter(|u| queued.insert((*u).clone()))
+                        .cloned(),
+                );
+                continue;
+            }
             break;
         };
         let (url, file, result, rendered) = next?;

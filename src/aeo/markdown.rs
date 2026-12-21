@@ -1,10 +1,20 @@
-use crate::{Finding, Link, Options, Rule, Site};
+use crate::{Finding, Link, Options, Rule, Site, http};
 use pulldown_cmark::{Parser, html};
 use scraper::{ElementRef, Html};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 
 pub const RULES: &[Rule] = &[
+    Rule::new(
+        "markdown.alternate-broken",
+        "error",
+        "Advertised Markdown export returned an HTTP error",
+    ),
+    Rule::new(
+        "markdown.alternate-format",
+        "error",
+        "Advertised Markdown export returned a different format",
+    ),
     Rule::new(
         "markdown.html-fallback",
         "error",
@@ -47,6 +57,63 @@ pub const RULES: &[Rule] = &[
         "An index destination redirects",
     ),
 ];
+
+pub(crate) fn compatible(response: &crate::Response) -> bool {
+    let mime = http::media_type(response);
+    mime.is_empty() || mime.eq_ignore_ascii_case("text/plain") || http::is_markdown(response)
+}
+
+pub(crate) fn check_alternates(
+    targets: &BTreeMap<Url, BTreeSet<Url>>,
+    site: &Site,
+    max_redirects: u8,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (target, sources) in targets {
+        let mut current = target.clone();
+        for _ in 0..=max_redirects {
+            let Some(response) = site.responses.get(&current) else {
+                break;
+            };
+            if response.error.is_some() {
+                break;
+            }
+            let status = response.status;
+            let (rule, detail) = match status {
+                301 | 302 | 303 | 307 | 308 => {
+                    let Some(next) = &response.location else {
+                        break;
+                    };
+                    if !http::safe(next) || next.origin() != target.origin() {
+                        break;
+                    }
+                    current = next.clone();
+                    current.set_fragment(None);
+                    continue;
+                }
+                401 | 403 | 408 | 429 => break,
+                400..=599 => ("markdown.alternate-broken", format!("HTTP {status}")),
+                200 if response.markdown_requested && !compatible(response) => (
+                    "markdown.alternate-format",
+                    format!("HTTP 200 {}", http::media_type(response)),
+                ),
+                _ => break,
+            };
+            let evidence = if &current == target {
+                format!("{target} ({detail})")
+            } else {
+                format!("{target} → {current} ({detail})")
+            };
+            findings.extend(
+                sources
+                    .iter()
+                    .map(|source| Finding::new(source, rule, &evidence)),
+            );
+            break;
+        }
+    }
+    findings
+}
 
 fn index(url: &Url) -> bool {
     url.path().ends_with("/llms.txt")

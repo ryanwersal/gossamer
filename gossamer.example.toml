@@ -5,6 +5,7 @@ url = "https://example.org/"
 concurrency = 16
 requests_per_second = 10
 max_urls = 25000
+markdown_alternates = false
 render = "off"
 render_limit = 10
 exclude = ["/logout", "/admin/**"]

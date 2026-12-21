@@ -205,6 +205,8 @@ gossamer lint .gossamer/answers.db --aeo --citations observations.json
 
 The built-in `aeo` plugin is enabled by default. Use `--aeo` to focus the report on answer visibility and explicitly probe `/llms.txt` during a crawl. Actual citations require observations.
 
+Set `markdown_alternates = true` under `[crawl]` to verify [advertised Markdown exports](docs/markdown.md#advertised-exports) even with `assets = false`. Ordinary pages take priority. Same-origin exports use the remaining budget and report failures against their referring pages.
+
 To disable the entire group, including Markdown discovery and citation analysis, set this in `gossamer.toml`. The switch takes precedence over individual rule settings. Ordinary SEO and link checks continue to run.
 
 ```toml

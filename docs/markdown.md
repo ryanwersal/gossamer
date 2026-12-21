@@ -2,8 +2,37 @@
 
 [Cloudflare Agent Readiness](https://developers.cloudflare.com/agent-readiness/features/diagnostics/)
 and [Markdown for Agents](https://developers.cloudflare.com/fundamentals/reference/markdown-for-agents/)
-describe serving readable Markdown to agents. These checks assess the body supplied
-by the crawler. They do not measure search ranking or verify content negotiation.
+describe serving readable Markdown to agents. These checks assess published files
+and explicitly advertised exports. They do not measure search ranking.
+
+## Advertised exports
+
+To verify HTML declarations such as
+`<link rel="alternate" type="text/markdown" href="/guide.md">`, enable
+the optional pass with the AEO plugin enabled.
+
+```toml
+[crawl]
+assets = false
+markdown_alternates = true
+```
+
+After ordinary discovery, Gossamer requests each remaining same-origin export
+with `Accept: text/markdown`. It respects the existing URL, byte, robots,
+path and rate limits, maps production URLs on previews, preserves queries
+and removes fragments. Redirects share the same crawl budget. Exports get
+the Markdown content checks without adding their outgoing links to the queue.
+No paths are guessed. Without this option, bulk asset crawling can still
+fetch alternate links as ordinary resources.
+
+The snapshot stores one representation per URL. Ordinary requests win when
+a URL is also linked elsewhere. A page advertising itself is skipped.
+An ordinary HTML response cannot establish a format mismatch. Missing,
+blocked, incomplete and uncaptured responses supply no proof of a broken
+export. Use the same configuration for `lint` to recheck captured evidence
+offline. The request type is recorded in new snapshots.
+
+## Content checks
 
 The AEO plugin discovers HTTP(S) links and images in Markdown, including
 references, autolinks and embedded anchors. Each link has kind `markdown`.
@@ -16,6 +45,8 @@ These checks use recorded responses. Configure their severity under `[rules]`.
 
 | Rule | Interpretation |
 | --- | --- |
+| `markdown.alternate-broken` | A declared export returned an HTTP error, excluding authentication, access, timeout and rate-limit responses. Reported on each referring page. |
+| `markdown.alternate-format` | An explicit Markdown request returned HTTP 200 with an incompatible media type, such as HTML. Plain text is accepted. A missing type alone is inconclusive. |
 | `markdown.html-fallback` | An HTML document was served instead of Markdown. |
 | `markdown.empty` | No readable content remains. |
 | `markdown.encoding` | NUL or replacement characters suggest damaged text. |
