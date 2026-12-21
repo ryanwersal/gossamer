@@ -465,7 +465,7 @@ impl Audit<'_> {
         let accessible = override_name.as_deref().unwrap_or(&content);
         if !hidden && generic_anchor(wording) {
             self.report("link.generic-anchor", format!("{wording} ({raw})"));
-        } else if (hidden || accessible != wording) && generic_anchor(accessible) {
+        } else if !hidden && accessible != wording && generic_anchor(accessible) {
             self.report("link.generic-anchor", format!("{accessible} ({raw})"));
         }
         let label = override_name.unwrap_or(content);
@@ -473,8 +473,17 @@ impl Audit<'_> {
             self.report("link.empty-href", &label);
         }
         if label.is_empty() {
-            self.report("link.empty-anchor", raw);
-        } else {
+            if !hidden
+                || self
+                    .options
+                    .get("link.empty-anchor")
+                    .and_then(|settings| settings.get("include_hidden"))
+                    .and_then(toml::Value::as_bool)
+                    .unwrap_or(false)
+            {
+                self.report("link.empty-anchor", raw);
+            }
+        } else if !hidden {
             self.limit(
                 "link.long-anchor",
                 label.chars().count(),

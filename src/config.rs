@@ -65,6 +65,7 @@ fn validate_options(id: &str, options: &toml::Table) -> Result<()> {
             "include_same_host" | "include_nonindexable" | "ignore_when_all_noindex" => {
                 value.is_bool()
             }
+            "include_hidden" if id == "link.empty-anchor" => value.is_bool(),
             "agents" if id == "aeo.access" => value.as_table().is_some_and(|t| {
                 t.values()
                     .all(|v| matches!(v.as_str(), Some("allow" | "block" | "ignore")))

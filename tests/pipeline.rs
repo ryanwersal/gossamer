@@ -129,6 +129,36 @@ fn rule_registry_and_example_are_consistent() {
 }
 
 #[test]
+fn hidden_links_are_crawled_with_optional_empty_anchor_reporting() {
+    let url = Url::parse("https://example.org/").unwrap();
+    let html = scraper::Html::parse_document(
+        r#"<aside hidden><a href="/status"></a><a href="/more">More</a></aside>
+           <a href="/unnamed"></a>"#,
+    );
+    for include_hidden in [false, true] {
+        let config: Config = if include_hidden {
+            toml::from_str("[rules.'link.empty-anchor']\ninclude_hidden=true").unwrap()
+        } else {
+            Config::default()
+        };
+        let (_, _, _, policy) = config.compile(&engine::rules()).unwrap();
+        let (page, findings) = gossamer::page::analyze(&url, &html, &policy.options);
+        assert_eq!(page.links[0].url.path(), "/status");
+        assert!(!findings.iter().any(|f| f.rule == "link.generic-anchor"));
+        let empty: Vec<_> = findings
+            .iter()
+            .filter(|f| f.rule == "link.empty-anchor")
+            .map(|f| f.evidence.as_str())
+            .collect();
+        if include_hidden {
+            assert_eq!(empty, ["/status", "/unnamed"]);
+        } else {
+            assert_eq!(empty, ["/unnamed"]);
+        }
+    }
+}
+
+#[test]
 fn optional_image_and_anchor_advice_respects_presets_and_overrides() {
     let url = Url::parse("https://example.org/").unwrap();
     let html = scraper::Html::parse_document(

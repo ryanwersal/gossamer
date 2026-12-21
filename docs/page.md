@@ -78,6 +78,16 @@ names the destination. Each link gets at most one generic wording finding,
 with visible wording preferred as evidence. The extracted link retains its
 accessible name.
 
+Links in a subtree marked `hidden` still participate in discovery. Their
+empty, generic or long names do not trigger advice by default. To include
+unnamed anchors in hidden markup when comparing raw HTML, use the following
+setting. The scanner does not evaluate CSS visibility.
+
+```toml
+[rules."link.empty-anchor"]
+include_hidden = true
+```
+
 Two optional informational checks can be enabled explicitly.
 
 ```toml
