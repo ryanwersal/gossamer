@@ -142,14 +142,20 @@ pub fn analyze(root: &Url, robots: &str, llms: Option<&str>, options: &Options) 
 struct Section {
     name: String,
     linked: bool,
+    item_linked: Option<bool>,
 }
 
 fn markdown(file: &Url, text: &str, findings: &mut Vec<Finding>) {
     let mut report = |id: &str, evidence: &str| findings.push(Finding::new(file, id, evidence));
     let mut sections = Vec::<Section>::new();
-    let mut item_linked = None;
     let mut seen = BTreeSet::new();
     let mut base = None;
+    for declaration in super::markdown::base_urls(&super::markdown::render(text)) {
+        match declaration {
+            Some(url) if base.is_none() => base = Some(url),
+            _ => report("geo.llms-base", "Base URL"),
+        }
+    }
     let mut depth = 0;
     let mut titles = 0;
     let mut leading = false;
@@ -159,7 +165,7 @@ fn markdown(file: &Url, text: &str, findings: &mut Vec<Finding>) {
     let mut heading = None;
     let mut link = None;
     let mut label = String::new();
-    for (i, (event, range)) in Parser::new(text).into_offset_iter().enumerate() {
+    for (i, event) in Parser::new(text).enumerate() {
         match event {
             Event::Start(tag) => {
                 if depth == 0 {
@@ -175,32 +181,15 @@ fn markdown(file: &Url, text: &str, findings: &mut Vec<Finding>) {
                             }
                         }
                         Tag::BlockQuote(_) if titles == 1 && sections.is_empty() => quote = true,
-                        Tag::Paragraph if sections.is_empty() => {
-                            if let Some(raw) = text[range]
-                                .lines()
-                                .next()
-                                .and_then(|line| line.trim().strip_prefix("Base URL:"))
-                            {
-                                let raw = raw.trim();
-                                let parsed = Url::parse(raw)
-                                    .ok()
-                                    .filter(http)
-                                    .filter(|_| !raw.contains(char::is_whitespace));
-                                if base.is_some() || parsed.is_none() {
-                                    report("geo.llms-base", "Base URL");
-                                } else if let Some(mut url) = parsed {
-                                    if !url.path().ends_with('/') {
-                                        url.set_path(&format!("{}/", url.path()));
-                                    }
-                                    base = Some(url);
-                                }
-                            }
-                        }
                         _ => {}
                     }
                 }
                 match tag {
-                    Tag::Item if depth == 1 && !sections.is_empty() => item_linked = Some(false),
+                    Tag::Item if depth == 1 => {
+                        if let Some(section) = sections.last_mut() {
+                            section.item_linked = Some(false);
+                        }
+                    }
                     Tag::Link { dest_url, .. } => {
                         label.clear();
                         link = Some(dest_url);
@@ -218,7 +207,11 @@ fn markdown(file: &Url, text: &str, findings: &mut Vec<Finding>) {
                 }
                 match heading {
                     Some(HeadingLevel::H1) => title.push_str(&s),
-                    Some(HeadingLevel::H2) => sections.last_mut().unwrap().name.push_str(&s),
+                    Some(HeadingLevel::H2) => {
+                        if let Some(section) = sections.last_mut() {
+                            section.name.push_str(&s);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -234,29 +227,41 @@ fn markdown(file: &Url, text: &str, findings: &mut Vec<Finding>) {
                             continue;
                         };
                         let dest = dest.trim();
-                        let target = base.as_ref().unwrap_or(file).join(dest).ok().filter(http);
-                        let item = item_linked.as_mut();
-                        if label.trim().is_empty()
-                            || dest.is_empty()
-                            || dest.starts_with('#')
-                            || target.is_none()
-                        {
+                        let target = base
+                            .as_ref()
+                            .unwrap_or(file)
+                            .join(dest)
+                            .ok()
+                            .filter(http)
+                            .filter(|_| {
+                                !label.trim().is_empty()
+                                    && !dest.is_empty()
+                                    && !dest.starts_with('#')
+                            });
+                        if target.is_none() {
                             report(
                                 "geo.llms-link",
                                 if dest.is_empty() { "Empty URL" } else { dest },
                             );
-                        } else if let (Some(url), Some(_)) = (target, item.as_ref()) {
-                            sections.last_mut().unwrap().linked = true;
-                            if !seen.insert(url.clone()) {
-                                report("geo.llms-duplicate", url.as_str());
+                        }
+                        if let Some(section) = sections.last_mut()
+                            && let Some(linked) = &mut section.item_linked
+                        {
+                            *linked = true;
+                            if let Some(url) = target {
+                                section.linked = true;
+                                if !seen.insert(url.clone()) {
+                                    report("geo.llms-duplicate", url.as_str());
+                                }
                             }
                         }
-                        if let Some(linked) = item {
-                            *linked = true;
-                        }
                     }
-                    TagEnd::Item if depth == 1 && item_linked.take() == Some(false) => {
-                        report("geo.llms-item", &sections.last().unwrap().name)
+                    TagEnd::Item if depth == 1 => {
+                        if let Some(section) = sections.last_mut()
+                            && section.item_linked.take() == Some(false)
+                        {
+                            report("geo.llms-item", &section.name);
+                        }
                     }
                     _ => {}
                 }
@@ -366,6 +371,29 @@ mod tests {
         assert_eq!(
             results.iter().map(|f| f.rule.as_str()).collect::<Vec<_>>(),
             ["geo.llms-title", "geo.llms-summary", "geo.llms-sections"]
+        );
+    }
+
+    #[test]
+    fn ignores_base_examples_in_code_and_templates() {
+        let body = "# Docs\n\n> Summary\n\n`Base URL: https://example.org/code`\n\n<template>\n\nBase URL: https://example.org/hidden\n\n</template>\n\n## Files\n\n- [Guide](guide.md)\n- [Again](/guide.md)";
+        let results = run("", Some(body), "");
+        assert_eq!(
+            results.iter().map(|f| f.rule.as_str()).collect::<Vec<_>>(),
+            ["geo.llms-duplicate"]
+        );
+        let links =
+            crate::aeo::markdown::links(&Url::parse("https://example.org/llms.txt").unwrap(), body);
+        assert_eq!(links[0].url, links[1].url);
+    }
+
+    #[test]
+    fn invalid_and_repeated_bases_keep_the_first_valid_directory() {
+        let body = "# Docs\n\n> Summary\n\nBase URL: https://example.org/bad path\n\nBase URL: https://example.org/docs\nIntro\n\nBase URL: https://example.org/other\n\n## Files\n\n- [Guide](guide.md)\n- [Again](/docs/guide.md)";
+        let results = run("", Some(body), "");
+        assert_eq!(
+            results.iter().map(|f| f.rule.as_str()).collect::<Vec<_>>(),
+            ["geo.llms-base", "geo.llms-base", "geo.llms-duplicate"]
         );
     }
 

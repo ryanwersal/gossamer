@@ -1,6 +1,7 @@
 use crate::{Finding, Options, Rule, Site};
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use url::{Position, Url};
 
 pub const RULES: &[Rule] = &[
@@ -43,8 +44,7 @@ const BOTS: &[(&str, &str)] = &[
 
 #[derive(Default)]
 struct Policy {
-    rules: Vec<PathRule>,
-    has_path_directive: bool,
+    groups: Vec<Rc<[PathRule]>>,
     signals: Signals,
 }
 
@@ -55,6 +55,10 @@ struct PathRule {
 }
 
 impl PathRule {
+    fn priority(&self) -> (usize, bool) {
+        (self.pattern.len(), self.allow)
+    }
+
     fn matches(&self, path: &str) -> bool {
         let exact = self.pattern.strip_suffix('$');
         let pattern = exact.unwrap_or(&self.pattern);
@@ -130,9 +134,34 @@ impl Signals {
     }
 }
 
+#[derive(Default)]
+struct Group {
+    names: BTreeSet<String>,
+    rules: Option<Vec<PathRule>>,
+    signals: Signals,
+}
+
+impl Group {
+    fn finish(self, policies: &mut BTreeMap<String, Policy>) {
+        let rules = self.rules.map(|mut rules| {
+            rules.sort_by_key(|r| std::cmp::Reverse(r.priority()));
+            Rc::<[PathRule]>::from(rules)
+        });
+        for name in self.names {
+            let policy = policies.entry(name).or_default();
+            if let Some(rules) = &rules {
+                policy.groups.push(Rc::clone(rules));
+            }
+            for (value, signal) in policy.signals.0.iter_mut().zip(self.signals.0) {
+                *value |= signal;
+            }
+        }
+    }
+}
+
 fn parse(text: &str) -> BTreeMap<String, Policy> {
     let mut policies = BTreeMap::<String, Policy>::new();
-    let mut names = BTreeSet::new();
+    let mut group = Group::default();
     let mut directives = false;
     for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let Some((key, val)) = line.split('#').next().unwrap_or("").split_once(':') else {
@@ -142,11 +171,11 @@ fn parse(text: &str) -> BTreeMap<String, Policy> {
         let val = val.trim();
         if key == "user-agent" {
             if directives {
-                names.clear();
+                std::mem::take(&mut group).finish(&mut policies);
                 directives = false;
             }
             if let Some(name) = val.split_ascii_whitespace().next() {
-                names.insert(name.to_ascii_lowercase());
+                group.names.insert(name.to_ascii_lowercase());
             }
             continue;
         }
@@ -154,19 +183,16 @@ fn parse(text: &str) -> BTreeMap<String, Policy> {
             continue;
         }
         directives = true;
-        if names.is_empty() && key == "content-signal" {
-            names.insert("*".to_owned());
-        }
-        for name in &names {
-            let p = policies.entry(name.clone()).or_default();
-            if key == "content-signal" {
-                p.signals.add(val);
-            } else {
-                p.has_path_directive = true;
-                if val.is_empty() {
-                    continue;
-                }
-                p.rules.push(PathRule {
+        if key == "content-signal" {
+            if group.names.is_empty() {
+                group.names.insert("*".to_owned());
+            }
+            group.signals.add(val);
+        } else if !group.names.is_empty() {
+            // Even an empty Disallow selects this group over the wildcard.
+            let rules = group.rules.get_or_insert_default();
+            if !val.is_empty() {
+                rules.push(PathRule {
                     pattern: robotstxt::parser::escape_pattern(val),
                     allow: key == "allow",
                     line: i + 1,
@@ -174,9 +200,8 @@ fn parse(text: &str) -> BTreeMap<String, Policy> {
             }
         }
     }
-    for p in policies.values_mut() {
-        p.rules
-            .sort_by_key(|r| std::cmp::Reverse((r.pattern.len(), r.allow)));
+    if directives {
+        group.finish(&mut policies);
     }
     policies
 }
@@ -230,7 +255,7 @@ pub fn analyze(root: &Url, robots: &str, site: &Site, options: &Options) -> Vec<
     let mut groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
     for (name, &(token, role, expected)) in &bots {
         if let Some(expected) = expected {
-            let scope = if policies.get(name).is_some_and(|p| p.has_path_directive) {
+            let scope = if policies.get(name).is_some_and(|p| !p.groups.is_empty()) {
                 name.as_str()
             } else {
                 "*"
@@ -254,7 +279,11 @@ pub fn analyze(root: &Url, robots: &str, site: &Site, options: &Options) -> Vec<
             robotstxt::parser::escape_pattern(&url[Position::BeforePath..Position::AfterQuery]);
         for (&scope, agents) in &groups {
             let policy = policies.get(scope).unwrap_or(&fallback);
-            let matched = policy.rules.iter().find(|r| r.matches(&path));
+            let matched = policy
+                .groups
+                .iter()
+                .filter_map(|rules| rules.iter().find(|r| r.matches(&path)))
+                .min_by_key(|r| std::cmp::Reverse(r.priority()));
             let allowed = matched.is_none_or(|r| r.allow);
             for &(token, role, expected) in agents {
                 if allowed == expected {
@@ -384,6 +413,65 @@ mod tests {
                     && RULES.iter().any(|r| r.id == f.rule))
         );
     }
+    #[test]
+    fn agents_share_one_rule_list_per_group() {
+        let mut robots = String::new();
+        for i in 0..500 {
+            robots.push_str(&format!("User-agent: Bot{i}\n"));
+        }
+        for i in 0..500 {
+            robots.push_str(&format!("Disallow: /section/{i}\n"));
+        }
+        let policies = parse(&robots);
+        let shared = &policies["bot0"].groups[0];
+        assert_eq!(shared.len(), 500);
+        assert_eq!(policies.len(), 500);
+        for policy in policies.values() {
+            assert_eq!(policy.groups.len(), 1);
+            assert!(Rc::ptr_eq(shared, &policy.groups[0]));
+        }
+    }
+
+    #[test]
+    fn overlapping_groups_keep_precedence_evidence_and_scoped_signals() {
+        let robots = "User-agent: Googlebot
+User-agent: Claude-User
+Disallow: /docs
+Content-Signal: search=yes
+User-agent: GOOGLEBOT
+Allow: /docs/public
+Disallow: /docs
+Content-Signal: search=no";
+        let results = analyze(
+            &root(),
+            robots,
+            &site(&["/docs/public", "/docs/private"]),
+            &Options::new(),
+        );
+        let access: Vec<_> = results.iter().filter(|f| f.rule == "aeo.access").collect();
+        assert_eq!(access.len(), 3);
+        assert!(
+            access
+                .iter()
+                .all(|f| f.evidence.contains("line 3 Disallow: /docs"))
+        );
+        assert!(
+            access
+                .iter()
+                .all(|f| f.url.ends_with("/private") || f.evidence.contains("bot=Claude-User"))
+        );
+        let conflicts: Vec<_> = results
+            .iter()
+            .filter(|f| f.rule == "aeo.content-signal-conflict")
+            .collect();
+        assert_eq!(conflicts.len(), 2);
+        assert!(
+            conflicts
+                .iter()
+                .all(|f| f.evidence.contains("scope=googlebot"))
+        );
+    }
+
     #[test]
     fn merges_specific_groups_and_prefers_allow_on_ties() {
         let robots = "User-agent: *\nDisallow: /\nUser-agent: ClaudeBot\nDisallow: /one\nUser-agent: claudebot\nAllow: /one";

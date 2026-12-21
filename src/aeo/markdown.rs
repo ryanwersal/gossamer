@@ -153,7 +153,7 @@ fn fallback(body: &str) -> bool {
         })
 }
 
-fn render(body: &str) -> Html {
+pub(super) fn render(body: &str) -> Html {
     use pulldown_cmark::Options as Md;
     let mut output = String::new();
     let flags = Md::ENABLE_TABLES
@@ -162,7 +162,18 @@ fn render(body: &str) -> Html {
         | Md::ENABLE_YAML_STYLE_METADATA_BLOCKS
         | Md::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
     html::push_html(&mut output, Parser::new_ext(body, flags));
-    Html::parse_fragment(&output)
+    let mut doc = Html::parse_fragment(&output);
+    // Exclude inert content from both element traversal and inline label text.
+    let templates: Vec<_> = elements(&doc)
+        .filter(|el| el.value().name() == "template")
+        .map(|el| el.id())
+        .collect();
+    for id in templates {
+        if let Some(mut node) = doc.tree.get_mut(id) {
+            node.detach();
+        }
+    }
+    doc
 }
 
 fn elements(doc: &Html) -> impl Iterator<Item = ElementRef<'_>> {
@@ -178,30 +189,41 @@ fn text(element: ElementRef<'_>) -> String {
         .join(" ")
 }
 
-fn base(url: &Url, doc: &Html) -> Url {
-    if index(url) {
-        for el in doc.root_element().child_elements() {
-            if el.value().name() == "h2" {
-                break;
-            }
-            if el.value().name() == "p"
-                && let Some(raw) = text(el).strip_prefix("Base URL:")
-                && !raw.trim().contains(char::is_whitespace)
-                && let Ok(mut base) = Url::parse(raw.trim())
-                && matches!(base.scheme(), "http" | "https")
-            {
-                if !base.path().ends_with('/') {
-                    base.set_path(&format!("{}/", base.path()));
+// Keep invalid declarations so GEO can distinguish them from ordinary paragraphs.
+pub(super) fn base_urls(doc: &Html) -> impl Iterator<Item = Option<Url>> + '_ {
+    doc.root_element()
+        .child_elements()
+        .take_while(|el| el.value().name() != "h2")
+        .filter(|el| el.value().name() == "p")
+        .filter_map(|el| {
+            let first = el.first_child()?.value().as_text()?;
+            let raw = first
+                .lines()
+                .next()?
+                .trim()
+                .strip_prefix("Base URL:")?
+                .trim();
+            let parsed = Url::parse(raw).ok().filter(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.has_host()
+                    && !raw.contains(char::is_whitespace)
+            });
+            Some(parsed.map(|mut url| {
+                if !url.path().ends_with('/') {
+                    url.set_path(&format!("{}/", url.path()));
                 }
-                return base;
-            }
-        }
-    }
-    url.clone()
+                url
+            }))
+        })
 }
 
 fn destinations(url: &Url, doc: &Html) -> Vec<Link> {
-    let base = base(url, doc);
+    let base = if index(url) {
+        base_urls(doc).flatten().next()
+    } else {
+        None
+    };
+    let base = base.as_ref().unwrap_or(url);
     elements(doc)
         .filter_map(|el| {
             let (href, label) = match el.value().name() {
@@ -354,7 +376,7 @@ pub fn analyze(
             (!node
                 .ancestors()
                 .filter_map(ElementRef::wrap)
-                .any(|el| matches!(el.value().name(), "script" | "style" | "template")))
+                .any(|el| matches!(el.value().name(), "script" | "style")))
             .then_some(value)
         })
         .collect::<Vec<&str>>()
@@ -452,6 +474,38 @@ mod tests {
             .into_iter()
             .map(|f| f.rule)
             .collect()
+    }
+
+    #[test]
+    fn ignores_template_links_images_headings_and_label_text() {
+        let body = r#"# Docs
+
+<template><h1>Example</h1><a href="/gone">Hidden</a><img src="/gone.png"></template>
+
+<a href="/guide">Guide<template>Hidden</template></a>"#;
+        let url = page("docs/llms.txt");
+        let found = links(&url, body);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].url, page("guide"));
+        assert_eq!(found[0].text, "Guide");
+        let mut site = Site::default();
+        site.responses.insert(
+            page("gone"),
+            Response {
+                status: 404,
+                ..Default::default()
+            },
+        );
+        assert!(analyze(&url, body, &site, &Options::new(), None).is_empty());
+    }
+
+    #[test]
+    fn index_base_uses_only_the_first_line_of_an_intro_paragraph() {
+        let body = "# Docs\n\nBase URL: https://example.org/docs\nFollow intro...\n\n## Files\n\n- [Guide](guide.md)";
+        for path in ["llms.txt", "nested/llms.txt"] {
+            let found = links(&page(path), body);
+            assert_eq!(found[0].url, page("docs/guide.md"));
+        }
     }
 
     #[test]
