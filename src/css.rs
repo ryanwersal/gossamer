@@ -1,5 +1,6 @@
 use crate::Link;
 use cssparser::{Parser, ParserInput, Token};
+use percent_encoding::percent_decode_str;
 use scraper::{ElementRef, Html};
 use std::collections::{HashMap, HashSet};
 use url::{Position, Url};
@@ -52,7 +53,10 @@ pub fn extract(url: &Url, html: &Html) -> Vec<Link> {
                 .extract_if(before.., |link| {
                     let target = &link.url;
                     target[..Position::AfterQuery] == url[..Position::AfterQuery]
-                        && target.fragment().is_some_and(|f| ids.contains(f))
+                        && target
+                            .fragment()
+                            .and_then(|f| percent_decode_str(f).decode_utf8().ok())
+                            .is_some_and(|id| ids.contains(id.as_ref()))
                 })
                 .for_each(drop);
         }
@@ -201,6 +205,25 @@ mod tests {
         assert_eq!(
             destinations(&extract(&url, &html)),
             ["https://example.org/#absent", "https://example.org/#end"]
+        );
+    }
+
+    #[test]
+    fn shadow_ids_match_once_decoded_fragments_only_in_the_same_document() {
+        let url = Url::parse("https://example.org/").unwrap();
+        let html = Html::parse_document(
+            r#"<div><template shadowrootmode="open"><svg>
+                <g id="café" fill="url(#caf%C3%A9)"/>
+                <path fill="url(#caf%25C3%25A9)"/>
+                <path fill="url(other.svg#caf%C3%A9)"/>
+            </svg></template></div>"#,
+        );
+        assert_eq!(
+            destinations(&extract(&url, &html)),
+            [
+                "https://example.org/#caf%25C3%25A9",
+                "https://example.org/other.svg#caf%C3%A9",
+            ]
         );
     }
 

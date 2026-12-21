@@ -363,11 +363,22 @@ fn related(page: &mut Page, base: &Url, el: ElementRef<'_>) {
             .split(';')
             .next()
             .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/markdown"));
+    // Keep resolved links for diagnostics even when they cannot define graph targets.
+    let head_target = || {
+        matches!(url.scheme(), "http" | "https")
+            && url.has_host()
+            && el
+                .ancestors()
+                .filter_map(ElementRef::wrap)
+                .any(|p| p.value().name() == "head")
+    };
     let kind = if token(rel, "canonical") {
-        page.canonical.get_or_insert_with(|| url.clone());
+        if head_target() {
+            page.canonical.get_or_insert_with(|| url.clone());
+        }
         "canonical"
     } else if markdown || (alternate && !lang.is_empty()) {
-        if !lang.is_empty() {
+        if !lang.is_empty() && head_target() {
             page.hreflang
                 .entry(lang.to_ascii_lowercase())
                 .or_insert_with(|| url.clone());
@@ -723,8 +734,6 @@ fn elements(root: ElementRef<'_>) -> impl Iterator<Item = (ElementRef<'_>, bool)
 }
 
 pub fn analyze(url: &Url, html: &Html, options: &Options) -> (Page, Vec<Finding>) {
-    static MAIN: LazyLock<Selector> =
-        LazyLock::new(|| Selector::parse("main, [role=main]").unwrap());
     static BODY: LazyLock<Selector> = LazyLock::new(|| Selector::parse("body").unwrap());
     let mut page = Page::default();
     let mut audit = Audit {
@@ -779,6 +788,7 @@ pub fn analyze(url: &Url, html: &Html, options: &Options) -> (Page, Vec<Finding>
     let mut descriptions = vec![];
     let mut headings = Headings::default();
     let mut mains = 0;
+    let mut first_main = None;
     for (el, hidden) in elements(root) {
         let tag = el.value().name();
         if !hidden && attr(el, "tabindex").parse::<i32>().is_ok_and(|n| n > 0) {
@@ -786,6 +796,7 @@ pub fn analyze(url: &Url, html: &Html, options: &Options) -> (Page, Vec<Finding>
         }
         if (tag == "main" || attr(el, "role") == "main") && !hidden {
             mains += 1;
+            first_main.get_or_insert(el);
         }
         match tag {
             "title" if el.value().name.ns.as_ref() == "http://www.w3.org/1999/xhtml" => {
@@ -895,10 +906,7 @@ pub fn analyze(url: &Url, html: &Html, options: &Options) -> (Page, Vec<Finding>
             audit.report("content.placeholder", "lorem ipsum");
         }
     }
-    let main_words = html
-        .select(&MAIN)
-        .next()
-        .map(|el| text(el, false).split_whitespace().count());
+    let main_words = first_main.map(|el| text(el, false).split_whitespace().count());
     audit.limit(
         "content.thin",
         main_words.unwrap_or(page.words),
@@ -1020,6 +1028,65 @@ mod tests {
         assert_eq!(p.links[4].url.as_str(), "https://example.org/root/next#one");
         assert_eq!(p.links[6].url.as_str(), "https://example.org/root/#top");
         assert_eq!(p.links[8].url.path(), "/root/large.jpg");
+    }
+
+    #[test]
+    fn body_links_remain_available_without_defining_graph_targets() {
+        let (page, _) = run(
+            r#"<body>
+            <link rel="canonical" href="/other">
+            <link rel="alternate" hreflang="fr" href="/fr">"#,
+            "",
+        );
+        assert!(page.canonical.is_none());
+        assert!(page.hreflang.is_empty());
+        assert_eq!(page.links[0].kind, "canonical");
+        assert_eq!(page.links[0].url.path(), "/other");
+        assert_eq!(page.links[1].kind, "hreflang");
+        assert_eq!(page.links[1].url.path(), "/fr");
+    }
+
+    #[test]
+    fn non_web_targets_do_not_mask_the_first_valid_head_links() {
+        let (page, _) = run(
+            r#"<head>
+            <link rel="canonical" href="mailto:editor@example.org">
+            <link rel="alternate" hreflang="de" href="ftp://example.org/de">
+            <link rel="canonical" href="/first">
+            <link rel="canonical" href="/second">
+            <link rel="alternate" hreflang="DE" href="http://example.org/de">
+            <link rel="alternate" hreflang="de" href="/second-de">"#,
+            "",
+        );
+        assert_eq!(page.canonical.unwrap().path(), "/first");
+        assert_eq!(page.hreflang["de"].as_str(), "http://example.org/de");
+        assert_eq!(page.links.len(), 6);
+    }
+
+    #[test]
+    fn thin_content_uses_first_visible_landmark_or_falls_back_to_body() {
+        let settings = r#"["content.thin"]
+            min = 2"#;
+        let (page, rules) = run(
+            r#"<template><main>Template text</main></template>
+            <main hidden>Hidden text</main>
+            <div hidden><main>Nested text</main></div>
+            <div role="main">Short</div><main>More words</main>"#,
+            settings,
+        );
+        assert_eq!(page.words, 3);
+        assert!(rules.iter().any(|r| r == "content.thin"));
+        assert!(rules.iter().any(|r| r == "accessibility.multiple-main"));
+
+        let (_, rules) = run("<main></main><p>Enough words</p>", settings);
+        assert!(rules.iter().any(|r| r == "content.thin"));
+
+        let (_, rules) = run(
+            "<div hidden><main>Short</main></div><p>Enough words</p>",
+            settings,
+        );
+        assert!(!rules.iter().any(|r| r == "content.thin"));
+        assert!(rules.iter().any(|r| r == "accessibility.missing-main"));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use crate::{Finding, Rule};
 use anyhow::{Result, bail};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
@@ -137,6 +138,50 @@ fn sarif_level(severity: &str) -> &'static str {
     }
 }
 
+fn artifact_uri(source: &str) -> String {
+    if source.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    }) {
+        return source.to_owned();
+    }
+
+    const PATH: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~')
+        .remove(b'/');
+    let encode = |path: &str| utf8_percent_encode(path, PATH).to_string();
+
+    // A saved report can contain Windows paths even when diff runs on Unix.
+    let disk = source.strip_prefix(r"\\?\").unwrap_or(source);
+    if matches!(disk.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()) {
+        return format!(
+            "file:///{}{}",
+            &disk[..2],
+            encode(&disk[2..].replace('\\', "/"))
+        );
+    }
+    if let Some(unc) = source
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| source.strip_prefix(r"\\"))
+        .or_else(|| source.strip_prefix("//"))
+    {
+        return format!("file://{}", encode(&unc.replace('\\', "/")));
+    }
+    // Relative paths carry no platform metadata. On Unix a backslash is literal.
+    let path = if cfg!(windows) {
+        encode(&source.replace('\\', "/"))
+    } else {
+        encode(source)
+    };
+    if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        path
+    }
+}
+
 fn sarif(findings: &[Finding], rules: &[Rule]) -> Value {
     let mut registry = BTreeMap::new();
     for rule in rules {
@@ -171,7 +216,7 @@ fn sarif(findings: &[Finding], rules: &[Rule]) -> Value {
                 "ruleId": finding.rule,
                 "level": sarif_level(severity(finding, rule)),
                 "message": {"text": message},
-                "locations": [{"physicalLocation": {"artifactLocation": {"uri": finding.url}}}]
+                "locations": [{"physicalLocation": {"artifactLocation": {"uri": artifact_uri(&finding.url)}}}]
             })
         })
         .collect();
@@ -303,6 +348,45 @@ mod tests {
             format(&[f], RULES, "csv").unwrap(),
             "url,rule,evidence,severity\r\n\"https://example.org/a,b\",links.target,\"a \"\"quote\"\"\r\nΔ\",warn\r\n"
         );
+    }
+
+    #[test]
+    fn sarif_encodes_local_paths_and_preserves_web_urls() {
+        let cases = [
+            ("docs/a#b.md", "docs/a%23b.md"),
+            ("../a b/Δ?%20.md", "../a%20b/%CE%94%3F%2520.md"),
+            ("draft:one.md", "draft%3Aone.md"),
+            ("/tmp/a b.md", "file:///tmp/a%20b.md"),
+            (r"C:\docs\a b.md", "file:///C:/docs/a%20b.md"),
+            (r"\\?\C:\docs\a.md", "file:///C:/docs/a.md"),
+            (r"\\server\share\a#b", "file://server/share/a%23b"),
+            (r"\\?\UNC\server\share\a.md", "file://server/share/a.md"),
+            ("//server/share/a.md", "file://server/share/a.md"),
+            (
+                "HTTPS://example.org/a%20b?q=1#x",
+                "HTTPS://example.org/a%20b?q=1#x",
+            ),
+            ("http://example.org/a", "http://example.org/a"),
+        ];
+        let findings = cases.map(|(path, _)| Finding::new(path, "links.target", "missing"));
+        let report = sarif(&findings, RULES);
+        for (i, (_, expected)) in cases.iter().enumerate() {
+            assert_eq!(
+                report["runs"][0]["results"][i]["locations"][0]["physicalLocation"]["artifactLocation"]
+                    ["uri"],
+                *expected
+            );
+        }
+    }
+
+    #[test]
+    fn relative_backslashes_follow_the_local_filesystem() {
+        let expected = if cfg!(windows) {
+            "docs/a.md"
+        } else {
+            "docs%5Ca.md"
+        };
+        assert_eq!(artifact_uri(r"docs\a.md"), expected);
     }
 
     #[test]

@@ -91,6 +91,9 @@ fn check_local(
     let Ok(mut path) = url.to_file_path() else {
         return Ok(None);
     };
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Ok(Some(MISSING_FILE));
+    }
     if let Some(root) = root {
         let relative: PathBuf = path
             .components()
@@ -321,6 +324,26 @@ mod tests {
             [
                 Finding::new(&source, MISSING_FILE, "page.md/child"),
                 Finding::new(&source, MISSING_FRAGMENT, "#gone"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn decoded_nul_reports_a_missing_file_and_continues() -> Result<()> {
+        let dir = tempdir()?;
+        let source = dir.path().join("page.md").display().to_string();
+        fs::write(dir.path().join("a%00b"), "")?;
+        fs::write(
+            &source,
+            "[bad](a%00b) [literal](a%2500b) [query](page.md?q=%00) [next](missing.md)",
+        )?;
+        let (issues, _) = scan(std::slice::from_ref(&source), None)?;
+        assert_eq!(
+            issues,
+            [
+                Finding::new(&source, MISSING_FILE, "a%00b"),
+                Finding::new(&source, MISSING_FILE, "missing.md"),
             ]
         );
         Ok(())
