@@ -104,3 +104,10 @@ Two optional informational checks can be enabled explicitly.
 
 `image.long-alt` reports the normalized character count, configured maximum
 and image source. Image source evidence uses `srcset` when `src` is blank or absent.
+
+With asset fetching enabled, `image.large` compares each successful image
+response with a 100,000-byte default budget. Set `max` on that rule to change
+the budget. The crawler uses the available content length or counts streamed
+bytes without storing the image. A stream interrupted by `crawl.max_bytes`
+or a read error yields `http.incomplete`. An image that already exceeded
+the budget also reports a lower bound. Decoded sizes can differ from wire sizes.

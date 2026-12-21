@@ -82,6 +82,38 @@ async fn retries_busy_root_and_limits_the_cumulative_streamed_body() {
 }
 
 #[tokio::test]
+async fn image_sizes_use_known_lengths_or_bounded_chunk_counts() {
+    let known = "200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 100001\r\n\r\n";
+    let audit = crawl(&[known]).await.unwrap();
+    assert!(audit.findings.iter().any(|f| f.rule == "image.large"));
+    let chunks = concat!(
+        "200 OK\r\nContent-Type: image/svg+xml\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "10\r\n0123456789abcdef\r\n10\r\n0123456789abcdef\r\n"
+    );
+    let exact = format!("{chunks}0\r\n\r\n");
+    let audit = crawl(&[&exact]).await.unwrap();
+    let response = &audit.site.responses[&audit.root];
+    assert_eq!(response.bytes, 32);
+    assert!(response.error.is_none());
+    let oversized = format!("{chunks}1\r\nx\r\n0\r\n\r\n");
+    let audit = crawl(&[&oversized]).await.unwrap();
+    assert!(audit.findings.iter().any(|f| f.rule == "http.incomplete"));
+    let options = toml::from_str("[\"image.large\"]\nmax=32").unwrap();
+    let mut findings = vec![];
+    gossamer::checks::analyze(
+        &audit.root,
+        &audit.site.responses[&audit.root],
+        &options,
+        &mut findings,
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.rule == "image.large" && f.evidence == "at least 33 bytes")
+    );
+}
+
+#[tokio::test]
 async fn redirect_to_another_port_stays_outside_the_crawl() {
     let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let location = format!("http://{}/other", other.local_addr().unwrap());

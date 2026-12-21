@@ -230,25 +230,34 @@ impl Http {
                     .and_then(|s| url.join(s).ok())
                     .filter(safe);
             }
-            response.bytes = r.content_length().unwrap_or_default() as usize;
-            if !r.status().is_success()
-                || (!document
-                    && !is_html(&response)
-                    && !response.headers.get("content-type").is_some_and(|s| {
-                        s.starts_with("text/css")
-                            || (self.read_markdown && s.starts_with("text/markdown"))
-                    }))
-            {
+            let length = r.content_length();
+            response.bytes = length.unwrap_or_default() as usize;
+            if !r.status().is_success() {
+                return Ok(Vec::new());
+            }
+            let mime = response
+                .headers
+                .get("content-type")
+                .map_or("", String::as_str);
+            let retain = document
+                || is_html(&response)
+                || mime.starts_with("text/css")
+                || (self.read_markdown && mime.starts_with("text/markdown"));
+            // Count a streamed image only when the headers cannot supply its size.
+            if !retain && (length.is_some() || !mime.starts_with("image/")) {
                 return Ok(Vec::new());
             }
             let mut body = Vec::new();
+            response.bytes = 0;
             while let Some(chunk) = r.chunk().await? {
-                if body.len() + chunk.len() > self.max_bytes {
+                response.bytes += chunk.len();
+                if response.bytes > self.max_bytes {
                     bail!("response exceeds {} bytes", self.max_bytes)
                 }
-                body.extend_from_slice(&chunk);
+                if retain {
+                    body.extend_from_slice(&chunk);
+                }
             }
-            response.bytes = body.len();
             Ok(body)
         }
         .await;

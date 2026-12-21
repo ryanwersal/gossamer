@@ -59,12 +59,19 @@ pub const CHECKS: &[Check] = &[
         rule: Rule::new(
             "image.large",
             "info",
-            "Image transfer exceeds the configured byte budget",
+            "Image exceeds the configured byte budget",
         ),
         evaluate: |r, options| {
-            (r.headers.get("content-type")?.starts_with("image/")
+            ((200..300).contains(&r.status)
+                && r.headers.get("content-type")?.starts_with("image/")
                 && r.bytes as u64 > limit(options, 100_000))
-            .then(|| format!("{} bytes", r.bytes))
+            .then(|| {
+                if r.error.is_some() {
+                    format!("at least {} bytes", r.bytes)
+                } else {
+                    format!("{} bytes", r.bytes)
+                }
+            })
         },
     },
     Check {
