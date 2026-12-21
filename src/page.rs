@@ -357,14 +357,26 @@ fn related(page: &mut Page, base: &Url, el: ElementRef<'_>) {
     };
     let rel = attr(el, "rel");
     let lang = attr(el, "hreflang");
+    let alternate = token(rel, "alternate");
+    let markdown = alternate
+        && attr(el, "type")
+            .split(';')
+            .next()
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/markdown"));
     let kind = if token(rel, "canonical") {
         page.canonical.get_or_insert_with(|| url.clone());
         "canonical"
-    } else if token(rel, "alternate") && !lang.is_empty() {
-        page.hreflang
-            .entry(lang.to_ascii_lowercase())
-            .or_insert_with(|| url.clone());
-        "hreflang"
+    } else if markdown || (alternate && !lang.is_empty()) {
+        if !lang.is_empty() {
+            page.hreflang
+                .entry(lang.to_ascii_lowercase())
+                .or_insert_with(|| url.clone());
+        }
+        if markdown {
+            "markdown-alternate"
+        } else {
+            "hreflang"
+        }
     } else if token(rel, "stylesheet") {
         "stylesheet"
     } else if token(rel, "icon") || token(rel, "apple-touch-icon") || token(rel, "mask-icon") {
@@ -385,7 +397,7 @@ fn related(page: &mut Page, base: &Url, el: ElementRef<'_>) {
         "next"
     } else if token(rel, "prev") {
         "prev"
-    } else if token(rel, "alternate") {
+    } else if alternate {
         "alternate"
     } else {
         return;
@@ -918,6 +930,50 @@ mod tests {
             assert!(RULES.iter().any(|r| r.id == f.rule), "{}", f.rule);
         }
         (page, findings.into_iter().map(|f| f.rule).collect())
+    }
+
+    #[test]
+    fn resolves_explicit_markdown_alternates_and_keeps_language_metadata() {
+        let (page, _) = run(
+            r#"<base href="/guides/">
+            <link rel="alternate" type="text/markdown" href="intro">
+            <link rel="help ALTERNATE" type=" Text/MarkDown ; charset=utf-8" hreflang="fr-CA" href="fr?format=md#start">"#,
+            "",
+        );
+        assert_eq!(page.links.len(), 2);
+        assert_eq!(page.links[0].kind, "markdown-alternate");
+        assert_eq!(
+            page.links[0].url.as_str(),
+            "https://example.org/guides/intro"
+        );
+        assert_eq!(page.links[1].kind, "markdown-alternate");
+        assert_eq!(
+            page.links[1].url.as_str(),
+            "https://example.org/guides/fr?format=md#start"
+        );
+        assert_eq!(page.links[1].text, "fr-CA");
+        assert_eq!(page.hreflang.len(), 1);
+        assert_eq!(page.hreflang["fr-ca"], page.links[1].url);
+    }
+
+    #[test]
+    fn requires_both_the_alternate_token_and_markdown_media_type() {
+        let (page, _) = run(
+            r#"<link rel="alternate" href="/readme.md">
+            <link rel="alternate" type="text/markdown-extra" href="/other.md">
+            <link rel="alternate" type="text/html" hreflang="de" href="/de">
+            <link rel="not-alternate" type="text/markdown" href="/ignored">
+            <link rel="alternate stylesheet" type="text/css" href="/style.css">"#,
+            "",
+        );
+        assert_eq!(
+            page.links
+                .iter()
+                .map(|l| l.kind.as_str())
+                .collect::<Vec<_>>(),
+            ["alternate", "alternate", "hreflang", "stylesheet"]
+        );
+        assert_eq!(page.hreflang["de"].path(), "/de");
     }
 
     #[test]
