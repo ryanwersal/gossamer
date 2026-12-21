@@ -381,7 +381,7 @@ static METADATA: LazyLock<Selector> = LazyLock::new(|| {
         "meta, link, script, a[href][target], area[href][target], iframe[src], audio[src], video[src], source[src],
          embed[src], object[data], form, [itemtype], [itemscope], [typeof]",
     )
-    .unwrap()
+    .expect("valid metadata selector")
 });
 
 struct Audit<'a> {
@@ -750,6 +750,12 @@ struct Robots {
 }
 
 impl Robots {
+    fn noindex(&self, scope: &str) -> bool {
+        self.scopes
+            .get(scope)
+            .is_some_and(|s| s.contains("noindex"))
+    }
+
     fn add(&mut self, a: &mut Audit, scope: &str, value: &str, header: bool) {
         let mut scope = scope.to_owned();
         if !header && !self.metas.insert(scope.clone()) {
@@ -774,10 +780,15 @@ impl Robots {
                     name.trim(),
                     "max-snippet" | "max-video-preview" | "max-image-preview" | "unavailable_after"
                 )
-                && name.starts_with(|c: char| c.is_ascii_alphabetic())
-                && !name.contains(' ')
+                && (name.trim() == "*"
+                    || (name.trim().starts_with(|c: char| c.is_ascii_alphabetic())
+                        && !name.trim().contains(char::is_whitespace)))
             {
-                scope = name.to_owned();
+                scope = match name.trim() {
+                    "*" => "robots",
+                    agent => agent,
+                }
+                .to_owned();
                 directive = rest.trim().to_owned();
             }
             let set = self.scopes.entry(scope.clone()).or_default();
@@ -841,7 +852,7 @@ impl Robots {
                 a.report(id, format!("{scope}: {directive}"));
             }
         }
-        general.is_some_and(|s| s.contains("noindex"))
+        self.noindex("robots")
     }
 }
 
@@ -1079,13 +1090,24 @@ pub fn analyze(
     html: Option<&Html>,
     options: &Options,
 ) -> Vec<Finding> {
+    analyze_page(url, response, html, options).0
+}
+
+/// The flag covers general and Googlebot X-Robots-Tag directives only.
+/// Combine it with the HTML noindex flag from page analysis.
+pub(crate) fn analyze_page(
+    url: &Url,
+    response: &Response,
+    html: Option<&Html>,
+    options: &Options,
+) -> (Vec<Finding>, bool) {
     let mut a = Audit {
         url,
         findings: Vec::new(),
     };
     a.check_url(options);
     if response.error.is_some() {
-        return a.findings;
+        return (a.findings, false);
     }
     let mut links = Links::default();
     let mut robots = Robots::default();
@@ -1093,14 +1115,18 @@ pub fn analyze(
         header_links(&mut a, &mut links, value);
     }
     if let Some(value) = response.headers.get("x-robots-tag") {
-        robots.add(&mut a, "robots", value, true);
+        for line in value.split('\n') {
+            robots.add(&mut a, "robots", line, true);
+        }
     }
+    let header_noindex = robots.noindex("robots") || robots.noindex("googlebot");
     let mut social = Social::default();
     let mut structured = false;
     let mut csp = false;
     let mut referrer = None;
     if let Some(doc) = html {
-        static BASE: LazyLock<Selector> = LazyLock::new(|| Selector::parse("base[href]").unwrap());
+        static BASE: LazyLock<Selector> =
+            LazyLock::new(|| Selector::parse("base[href]").expect("valid base URL selector"));
         let base = doc
             .select(&BASE)
             .find(|e| !in_template(*e))
@@ -1247,7 +1273,7 @@ pub fn analyze(
     a.headers(response, html.is_some(), csp, referrer);
     let noindex = robots.finish(&mut a);
     links.finish(&mut a, html.is_some(), noindex);
-    a.findings
+    (a.findings, header_noindex)
 }
 
 #[cfg(test)]
@@ -1279,6 +1305,70 @@ mod tests {
 
     fn has(results: &[Finding], rule: &str) -> bool {
         results.iter().any(|f| f.rule == rule)
+    }
+
+    #[test]
+    fn header_noindex_respects_crawler_scopes() {
+        let url = Url::parse(PAGE).unwrap();
+        for (value, expected) in [
+            ("noindex", true),
+            ("none", true),
+            ("Googlebot: NOFOLLOW, NoIndex", true),
+            ("bingbot: index, googlebot:none", true),
+            ("bingbot: follow, *: noindex", true),
+            ("bingbot: noindex", false),
+            ("Bingbot : none", false),
+            ("googlebot-news: nofollow, noindex", false),
+            ("googlebot: index, bingbot: none", false),
+            ("max-image-preview: none", false),
+        ] {
+            let mut response = Response::default();
+            response.headers.insert("x-robots-tag".into(), value.into());
+            let (_, noindex) = analyze_page(&url, &response, None, &Options::new());
+            assert_eq!(noindex, expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn googlebot_noindex_does_not_trigger_general_canonical_warning() {
+        let mut response = Response::default();
+        response
+            .headers
+            .insert("x-robots-tag".into(), "googlebot: noindex".into());
+        let html = Html::parse_document(r#"<link rel="canonical" href="/other">"#);
+        let (findings, header_noindex) = analyze_page(
+            &Url::parse(PAGE).unwrap(),
+            &response,
+            Some(&html),
+            &Options::new(),
+        );
+        assert!(header_noindex);
+        assert!(has(&findings, "canonical.non-self"));
+        assert!(!has(&findings, "canonical.source-noindex"));
+    }
+
+    #[test]
+    fn header_flag_is_independent_of_html_and_scoped_findings() {
+        let mut response = Response::default();
+        response
+            .headers
+            .insert("x-robots-tag".into(), "bingbot: noindex".into());
+        let html = Html::parse_document(
+            r#"<meta name="robots" content="noindex"><link rel="canonical" href="/other">"#,
+        );
+        let (findings, header_noindex) = analyze_page(
+            &Url::parse(PAGE).unwrap(),
+            &response,
+            Some(&html),
+            &Options::new(),
+        );
+        assert!(!header_noindex);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule == "robots.noindex" && f.evidence == "bingbot: noindex")
+        );
+        assert!(has(&findings, "canonical.source-noindex"));
     }
 
     #[test]

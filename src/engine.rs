@@ -6,7 +6,7 @@ use crate::{
     *,
 };
 use anyhow::{Result, ensure};
-use futures::{StreamExt, stream::FuturesUnordered};
+use futures::{StreamExt, stream::FuturesOrdered};
 use std::{
     collections::{HashSet, VecDeque},
     path::Path,
@@ -152,19 +152,13 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
     }
     let html = ((200..300).contains(&status) && response.error.is_none() && is_html(&response))
         .then(|| scraper::Html::parse_document(body));
-    issues.extend(meta::analyze(
-        url,
-        &response,
-        html.as_ref(),
-        &policy.options,
-    ));
+    let (metadata, header_noindex) =
+        meta::analyze_page(url, &response, html.as_ref(), &policy.options);
+    issues.extend(metadata);
     if let Some(html) = html {
         let (mut page, mut findings) = page::analyze(url, &html, &policy.options);
         page.links.extend(css::extract(url, &html));
-        page.noindex |= response.headers.get("x-robots-tag").is_some_and(|s| {
-            s.split([',', ' '])
-                .any(|s| s.eq_ignore_ascii_case("noindex") || s.eq_ignore_ascii_case("none"))
-        });
+        page.noindex |= header_noindex;
         issues.append(&mut findings);
         issues.extend(snippet::analyze(url, &page, &policy.options));
         policy.check(url, &html, &mut issues);
@@ -178,11 +172,7 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
         }
         issues.extend(quality::analyze(url, &html, &policy.options));
         response.page = Some(page);
-    } else if response
-        .headers
-        .get("content-type")
-        .is_some_and(|s| s.starts_with("text/css"))
-    {
+    } else if http::media_type(&response).eq_ignore_ascii_case("text/css") {
         links = css::stylesheet(url, body);
     }
     if policy.aeo && markdown_body(url, file) {
@@ -376,8 +366,13 @@ impl Audit {
                 .filter(|f| f.rule == "robots.blocked")
                 .filter_map(|f| Url::parse(&f.url).ok()),
         );
-        self.findings
-            .extend(graph::analyze(&self.root, &self.site, &policy.options));
+        let complete = discovery::sitemaps_complete(&self.findings);
+        self.findings.extend(graph::analyze_with_coverage(
+            &self.root,
+            &self.site,
+            &policy.options,
+            complete,
+        ));
         if policy.aeo {
             self.findings.extend(aeo::markdown::check_alternates(
                 &self.alternates,
@@ -456,7 +451,8 @@ pub async fn crawl(
     });
     let permits = Semaphore::new(c.render_concurrency);
     let renders = AtomicUsize::new(0);
-    let mut inflight = FuturesUnordered::new();
+    // Admit discovered URLs in queue order even when the last budget slot is contested.
+    let mut inflight = FuturesOrdered::new();
     let worker = |url: Url, alternate: bool| {
         let policy = policy.clone();
         let (http, paths, permits, renders, scope) = (&http, &paths, &permits, &renders, &scope);
@@ -559,7 +555,7 @@ pub async fn crawl(
                 break;
             }
             admitted += 1;
-            inflight.push(worker(url, alternate));
+            inflight.push_back(worker(url, alternate));
         }
         let Some(next) = inflight.next().await else {
             // A snapshot holds one representation per URL. Ordinary navigation wins.
@@ -598,6 +594,10 @@ pub async fn crawl(
             eprintln!("{} URLs checked", audit.site.responses.len());
         }
     }
+    ensure!(
+        admitted > 0,
+        "crawl scope and robots policy admitted no URLs"
+    );
     if let Some(db) = db {
         db.finish(c.production_origin.as_ref(), &scope.robots, &audit.findings)?
     }

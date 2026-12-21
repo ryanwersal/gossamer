@@ -180,6 +180,16 @@ fn enabled(options: &Options, rule: &str, setting: &str) -> bool {
 }
 
 pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
+    analyze_with_coverage(root, site, options, true)
+}
+
+/// An incomplete sitemap can confirm membership but cannot establish absence.
+pub fn analyze_with_coverage(
+    root: &Url,
+    site: &Site,
+    options: &Options,
+    complete: bool,
+) -> Vec<Finding> {
     let origin = root.origin();
     let responses: Responses = site
         .responses
@@ -264,7 +274,7 @@ pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
             }
         } else if !page.noindex {
             indexable.insert(url);
-            if !listed && !sitemap.is_empty() {
+            if complete && !listed && !sitemap.is_empty() {
                 findings.push(Finding::new(
                     url,
                     "sitemap.missing",
@@ -883,6 +893,25 @@ mod tests {
             f.iter()
                 .all(|item| item.severity.is_empty()
                     && RULES.iter().any(|rule| rule.id == item.rule))
+        );
+    }
+
+    #[test]
+    fn incomplete_sitemaps_suppress_only_missing_entries() {
+        let mut site = Site::default();
+        add(&mut site, "/", page(&["/old"]));
+        redirect(&mut site, "/old", "/");
+        site.sitemap.insert(url("/old"));
+        let root = url("/");
+        let options = Options::new();
+        let mut complete = analyze(&root, &site, &options);
+        assert_eq!(affected(&complete, "sitemap.missing"), [url("/")]);
+        assert_eq!(affected(&complete, "sitemap.redirect"), [url("/old")]);
+        assert_eq!(affected(&complete, "redirect.internal-link"), [url("/")]);
+        complete.retain(|finding| finding.rule != "sitemap.missing");
+        assert_eq!(
+            analyze_with_coverage(&root, &site, &options, false),
+            complete
         );
     }
 

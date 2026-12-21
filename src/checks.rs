@@ -63,7 +63,7 @@ pub const CHECKS: &[Check] = &[
         ),
         evaluate: |r, options| {
             ((200..300).contains(&r.status)
-                && r.headers.get("content-type")?.starts_with("image/")
+                && crate::http::is_image(r)
                 && r.bytes as u64 > limit(options, 100_000))
             .then(|| {
                 if r.error.is_some() {

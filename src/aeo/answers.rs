@@ -213,7 +213,9 @@ pub fn analyze(url: &Url, html: &Html, response: &Response, _options: &Options) 
     };
     let mut blocked = response.headers.iter().find_map(|(key, v)| {
         if key.eq_ignore_ascii_case("x-robots-tag") {
-            restriction(v, true).map(|d| format!("X-Robots-Tag {d}"))
+            v.lines()
+                .find_map(|line| restriction(line, true))
+                .map(|d| format!("X-Robots-Tag {d}"))
         } else {
             None
         }

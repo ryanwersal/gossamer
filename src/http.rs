@@ -157,17 +157,29 @@ impl Http {
             retries: c.retries,
         })
     }
+    async fn pace(&self) {
+        loop {
+            let deadline = {
+                let mut next = self.next.lock().await;
+                let now = Instant::now();
+                if now >= *next {
+                    *next = now + self.interval;
+                    return;
+                }
+                *next
+            };
+            // In-flight responses can extend the deadline with Retry-After.
+            sleep_until(deadline).await;
+        }
+    }
+
     async fn request(&self, url: &Url, markdown: bool) -> Result<reqwest::Response> {
         ensure!(
             safe(url) && url.origin() == self.root.origin(),
             "out-of-scope URL"
         );
         for attempt in 0..=self.retries {
-            {
-                let mut next = self.next.lock().await;
-                sleep_until(*next).await;
-                *next = Instant::now() + self.interval;
-            }
+            self.pace().await;
             let mut request = self.client.get(url.clone());
             if markdown {
                 request = request.header(reqwest::header::ACCEPT, "text/markdown");
@@ -177,19 +189,20 @@ impl Http {
             }
             let delay = Duration::from_millis(500 << attempt.min(5));
             match request.send().await {
-                Ok(r)
-                    if matches!(r.status().as_u16(), 429 | 502 | 503 | 504)
-                        && attempt < self.retries =>
-                {
+                Ok(r) if matches!(r.status().as_u16(), 429 | 502 | 503 | 504) => {
                     let wait = match r.headers().get("retry-after") {
                         Some(h) => match retry_after(h.to_str()?) {
                             Some(wait) if wait <= Duration::from_secs(60) => wait,
                             _ => return Ok(r),
                         },
-                        None => delay,
+                        None if attempt < self.retries => delay,
+                        None => return Ok(r),
                     };
                     let mut next = self.next.lock().await;
                     *next = (*next).max(Instant::now() + wait);
+                    if attempt == self.retries {
+                        return Ok(r);
+                    }
                 }
                 Err(_) if attempt < self.retries => sleep(delay).await,
                 other => return Ok(other?),
@@ -232,7 +245,8 @@ impl Http {
                         .headers
                         .entry(k.to_string())
                         .and_modify(|s| {
-                            s.push_str(", ");
+                            // Crawler scopes reset on each X-Robots-Tag line.
+                            s.push_str(if k == "x-robots-tag" { "\n" } else { ", " });
                             s.push_str(v)
                         })
                         .or_insert_with(|| v.to_owned());
@@ -246,20 +260,16 @@ impl Http {
                     .filter(safe);
             }
             let length = r.content_length();
-            response.bytes = length.unwrap_or_default() as usize;
+            response.bytes = usize::try_from(length.unwrap_or_default()).unwrap_or(usize::MAX);
             if !r.status().is_success() {
                 return Ok(Vec::new());
             }
-            let mime = response
-                .headers
-                .get("content-type")
-                .map_or("", String::as_str);
             let retain = document
                 || is_html(&response)
-                || mime.starts_with("text/css")
+                || media_type(&response).eq_ignore_ascii_case("text/css")
                 || (self.read_markdown && is_markdown(&response));
             // Count a streamed image only when the headers cannot supply its size.
-            if !retain && (length.is_some() || !mime.starts_with("image/")) {
+            if !retain && (length.is_some() || !is_image(&response)) {
                 return Ok(Vec::new());
             }
             let mut body = Vec::new();
@@ -276,7 +286,7 @@ impl Http {
             Ok(body)
         }
         .await;
-        response.elapsed_ms = started.elapsed().as_millis() as u64;
+        response.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let body = result.unwrap_or_else(|e| {
             response.error = Some(e.to_string());
             Vec::new()
@@ -299,6 +309,12 @@ pub(crate) fn media_type(r: &Response) -> &str {
         .and_then(|s| s.split(';').next())
         .unwrap_or_default()
         .trim()
+}
+
+pub(crate) fn is_image(r: &Response) -> bool {
+    media_type(r)
+        .split_once('/')
+        .is_some_and(|(kind, _)| kind.eq_ignore_ascii_case("image"))
 }
 
 pub fn is_html(r: &Response) -> bool {

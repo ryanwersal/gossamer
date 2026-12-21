@@ -87,7 +87,7 @@ async fn image_sizes_use_known_lengths_or_bounded_chunk_counts() {
     let audit = crawl(&[known]).await.unwrap();
     assert!(audit.findings.iter().any(|f| f.rule == "image.large"));
     let chunks = concat!(
-        "200 OK\r\nContent-Type: image/svg+xml\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "200 OK\r\nContent-Type: Image/Svg+Xml; charset=utf-8\r\nTransfer-Encoding: chunked\r\n\r\n",
         "10\r\n0123456789abcdef\r\n10\r\n0123456789abcdef\r\n"
     );
     let exact = format!("{chunks}0\r\n\r\n");
@@ -127,4 +127,21 @@ async fn redirect_to_another_port_stays_outside_the_crawl() {
     let response = &audit.site.responses[&audit.root];
     assert_eq!(response.status, 302);
     assert_eq!(response.location, Some(Url::parse(&location).unwrap()));
+}
+
+#[tokio::test]
+async fn robots_scope_resets_on_the_next_header_line() {
+    for (directives, expected) in [
+        ("bingbot: noindex", false),
+        ("bingbot: nofollow, noindex", false),
+        ("bingbot: nofollow\r\nX-Robots-Tag: noindex", true),
+        ("googlebot: noindex", true),
+    ] {
+        let reply = format!(
+            "200 OK\r\nContent-Type: text/html\r\nX-Robots-Tag: {directives}\r\nContent-Length: 0\r\n\r\n"
+        );
+        let audit = crawl(&[&reply]).await.unwrap();
+        let page = audit.site.responses[&audit.root].page.as_ref().unwrap();
+        assert_eq!(page.noindex, expected, "{directives}");
+    }
 }

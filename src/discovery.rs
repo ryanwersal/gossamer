@@ -2,7 +2,7 @@ use crate::{
     Finding, Rule,
     http::{Crawl, Http, safe},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use quick_xml::{Reader, events::Event};
 use std::collections::{BTreeSet, VecDeque};
@@ -210,16 +210,48 @@ impl Scope {
     }
 }
 
+// Discovery findings are stored unfiltered in snapshots, including for disabled rules.
+pub(crate) fn sitemaps_complete(findings: &[Finding]) -> bool {
+    !findings.iter().any(|f| match f.rule.as_str() {
+        "sitemap.unavailable" | "sitemap.invalid" | "sitemap.external" => true,
+        "robots.blocked" => f.evidence == "sitemap",
+        _ => false,
+    })
+}
+
+fn read_location(reader: &mut Reader<&[u8]>) -> Result<Url> {
+    let mut value = String::new();
+    loop {
+        match reader.read_event()? {
+            Event::Text(text) => value.push_str(text.as_ref()),
+            Event::CData(data) => value.push_str(data.as_ref()),
+            Event::GeneralRef(reference) => {
+                if let Some(ch) = reference.resolve_char_ref()? {
+                    value.push(ch);
+                } else {
+                    value.push_str(
+                        quick_xml::escape::resolve_xml_entity(reference.as_ref())
+                            .context("unknown XML entity in sitemap location")?,
+                    );
+                }
+            }
+            Event::Comment(_) | Event::PI(_) => {}
+            Event::End(_) => return Ok(Url::parse(value.trim())?),
+            _ => anyhow::bail!("invalid or incomplete sitemap location"),
+        }
+    }
+}
+
 fn locations(xml: &str) -> Result<(bool, Vec<Url>)> {
     let mut reader = Reader::from_str(xml);
+    reader.config_mut().expand_empty_elements = true;
     let mut index = false;
     let mut depth = 0usize;
     let mut urls = vec![];
     loop {
         match reader.read_event()? {
             Event::Start(e) if depth == 2 && e.name().as_ref() == "loc" => {
-                let raw = reader.read_text(e.name())?;
-                urls.push(Url::parse(&quick_xml::escape::unescape(raw.trim())?)?);
+                urls.push(read_location(&mut reader)?);
             }
             Event::Start(e) => {
                 if depth == 0 {
@@ -253,6 +285,38 @@ mod tests {
         assert_eq!(urls.len(), 1);
         assert_eq!(urls[0].query(), Some("x=1&y=2"));
     }
+    #[test]
+    fn sitemap_locations_decode_entities_only_outside_cdata() {
+        let (_, urls) = locations(
+            r#"<urlset>
+            <url><loc> <![CDATA[https://a.test/a?x=1&y=2]]> </loc></url>
+            <url><loc>https://a.test/b?x=1&amp;y=2</loc></url>
+            <url><loc>https://a.test/c?x=1&#38;y=2<![CDATA[&amp;z=3]]>&#x26;w=4</loc></url>
+        </urlset>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            urls.iter().map(Url::as_str).collect::<Vec<_>>(),
+            [
+                "https://a.test/a?x=1&y=2",
+                "https://a.test/b?x=1&y=2",
+                "https://a.test/c?x=1&y=2&amp;z=3&w=4",
+            ]
+        );
+    }
+
+    #[test]
+    fn malformed_sitemap_locations_fail_discovery() {
+        assert!(
+            locations("<urlset><url><loc>https://a.test/</loc></url><url><loc/></url></urlset>")
+                .is_err()
+        );
+        assert!(
+            locations("<urlset><url><loc>https://a.test/&bogus;</loc></url></urlset>").is_err()
+        );
+        assert!(locations("<urlset><url><loc><![CDATA[https://a.test/]]>").is_err());
+    }
+
     #[test]
     fn origin_mapping_preserves_paths_without_reinterpreting_them() {
         let root = Url::parse("https://preview.test/").unwrap();
