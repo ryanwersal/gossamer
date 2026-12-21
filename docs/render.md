@@ -21,9 +21,35 @@ The test supplies synthetic responses in memory and checks a loopback listener f
 Use `render::candidate` to identify sparse pages containing script tags.
 Call `render::render` only within the scan's page and concurrency budgets.
 Keep the raw response on error and compare parsed content before adopting
-the rendered DOM. Each call launches a fresh sandboxed Chromium, waits
-500 ms after DOMContentLoaded and returns serialized HTML. Startup and
-shutdown count toward the timeout, capped at 60 seconds.
+the rendered DOM. Each call launches a fresh sandboxed Chromium. By default
+it captures HTML 500 ms after DOMContentLoaded.
+
+For pages that signal hydration, set a CSS selector for the completed state.
+
+```toml
+[crawl]
+render = "auto"
+render_ready = 'html[data-has-hydrated="true"]'
+```
+
+The selector applies to every page selected for rendering. It replaces the
+500 ms delay. After DOMContentLoaded, any matching element suffices, even
+when hidden. Choose a marker that remains present once the page is ready.
+Startup, navigation, resource loading, waiting and shutdown share the same
+timeout, capped at 60 seconds.
+
+When the selector deadline expires, the crawler records `render.inconclusive`
+and keeps the original document without saving a partial DOM. Startup failures
+and invalid selectors produce `render.failed`. Both findings survive replay.
+`render.changed` compares the title, description, first H1, canonical,
+noindex state, body content and navigation destinations. Reordered links
+and newly loaded scripts alone do not count as navigation changes.
+
+Library callers can use `render::render_when(&url, timeout_secs, Some(selector), fetch)`.
+After a successful navigation commit, a deadline reached while waiting for
+blocking resources or the selector returns `Ok(None)`. Keep the raw HTML in
+that case. Invalid CSS, navigation failures and browser errors return `Err`.
+Passing `None` as the selector uses the default delay.
 
 Call `render::render(&url, timeout_secs, fetch)` with an async GET callback
 taking an owned URL and returning a status code, response headers and

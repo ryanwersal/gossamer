@@ -34,6 +34,7 @@ pub struct Crawl {
     pub render_limit: usize,
     pub render_concurrency: usize,
     pub render_timeout_secs: u64,
+    pub render_ready: Option<String>,
 }
 impl Default for Crawl {
     fn default() -> Self {
@@ -60,6 +61,7 @@ impl Default for Crawl {
             render_limit: 10,
             render_concurrency: 2,
             render_timeout_secs: 10,
+            render_ready: None,
         }
     }
 }

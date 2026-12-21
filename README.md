@@ -239,6 +239,9 @@ render_paths = ["/interactive/**"]
 render_limit = 10
 render_concurrency = 2
 render_timeout_secs = 10
+# render_ready = 'html[data-has-hydrated="true"]'
 ```
 
 `auto` selects sparse scripted pages and explicitly matched paths. `always` selects all HTML pages within the budget. Rust supplies the original response to the browser and handles permitted same-origin GETs. Each page gets a fresh browser. Gossamer compares the DOM with the raw response, keeps diagnostics from both and retains discovered links. Sites requiring third-party scripts, cookies, redirects or long hydration can produce incomplete renders.
+
+Set `render_ready` to a CSS selector marking a completed page. It replaces the default 500 ms delay on every selected page. If the marker never appears, Gossamer keeps the original HTML and records `render.inconclusive` for offline replay.

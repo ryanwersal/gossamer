@@ -57,7 +57,7 @@ async function serve(route) {
 }
 
 async function render() {
-  const [[url, budget]] = await readFrame();
+  const [[url, budget, ready]] = await readFrame();
   origin = new URL(url).origin;
   responses().catch(() => {});
   // Fail closed for browser traffic outside Playwright routing, including loopback.
@@ -73,9 +73,10 @@ async function render() {
     timeout: budget,
   });
   process.exitCode = 1;
+  let waiting = false;
   // Leave time for normal browser shutdown before the parent kills the helper.
   const deadline = setTimeout(() => {
-    process.exitCode = 3;
+    process.exitCode = waiting ? 4 : 3;
     browser.close().catch(() => {});
   }, budget - process.uptime() * 1000 - 250);
   try {
@@ -84,9 +85,28 @@ async function render() {
     await context.routeWebSocket('**/*', socket => socket.close());
     const page = await context.newPage();
     context.on('page', popup => popup.close().catch(() => {}));
-    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: budget });
+    // Validate on the blank document before page scripts can modify the DOM API.
+    if (ready !== null && !await page.evaluate(selector => {
+      try {
+        document.querySelector(selector);
+        return true;
+      } catch {
+        return false;
+      }
+    }, ready)) {
+      process.exitCode = 5;
+      return;
+    }
+    const response = await page.goto(url, { waitUntil: 'commit', timeout: budget });
     if (!response?.ok()) return;
-    await page.waitForTimeout(500);
+    waiting = ready !== null;
+    await page.waitForLoadState('domcontentloaded', { timeout: 0 });
+    if (waiting) {
+      await page.waitForSelector('css=' + ready, { state: 'attached', timeout: 0 });
+      waiting = false;
+    } else {
+      await page.waitForTimeout(500);
+    }
     if (new URL(page.url()).origin !== origin) return;
     const dom = await page.content();
     if (process.exitCode === 1 && Buffer.byteLength(dom) <= limit) {
@@ -96,6 +116,8 @@ async function render() {
   } finally {
     clearTimeout(deadline);
     await browser.close();
+    // Playwright selector polling can keep Node alive after Chromium exits.
+    if (process.exitCode === 4) process.exit(4);
   }
 }
 

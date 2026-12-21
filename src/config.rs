@@ -176,6 +176,13 @@ impl Config {
         Ok(load(path, 0)?.try_into()?)
     }
     pub fn compile(mut self, rules: &[Rule]) -> Result<(Crawl, Auth, links::Config, Policy)> {
+        ensure!(
+            self.crawl
+                .render_ready
+                .as_ref()
+                .is_none_or(|s| !s.trim().is_empty()),
+            "crawl.render_ready requires a nonempty CSS selector"
+        );
         let mut levels = BTreeMap::new();
         let mut options = Options::new();
         let mut custom = Vec::new();

@@ -46,6 +46,11 @@ pub const RULES: &[Rule] = &[
         "Could not render a JavaScript candidate",
     ),
     Rule::new(
+        "render.inconclusive",
+        "warn",
+        "The page did not reach the requested state before the render deadline",
+    ),
+    Rule::new(
         "sitemap.production-canonical",
         "info",
         "Sitemap entry points at its configured production equivalent",
@@ -192,21 +197,23 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
 
 impl Analysis {
     fn rendered(&mut self, url: &Url, other: Self) {
+        fn navigation(page: &Page) -> HashSet<&Url> {
+            page.links
+                .iter()
+                .filter(|l| l.kind == "a")
+                .map(|l| &l.url)
+                .collect()
+        }
         if let (Some(raw), Some(dom)) = (&self.response.page, &other.response.page) {
             let mut changes = vec![];
             for (name, changed) in [
                 ("title", raw.title != dom.title),
                 ("description", raw.description != dom.description),
+                ("h1", raw.h1 != dom.h1),
                 ("canonical", raw.canonical != dom.canonical),
                 ("noindex", raw.noindex != dom.noindex),
                 ("body", raw.content_hash != dom.content_hash),
-                (
-                    "links",
-                    raw.links
-                        .iter()
-                        .map(|l| &l.url)
-                        .ne(dom.links.iter().map(|l| &l.url)),
-                ),
+                ("links", navigation(raw) != navigation(dom)),
             ] {
                 if changed {
                     changes.push(name)
@@ -473,29 +480,34 @@ pub async fn crawl(
             {
                 if renders.fetch_add(1, Ordering::Relaxed) < c.render_limit {
                     let permit = permits.acquire().await?;
-                    let rendered_page = render::render(&url, c.render_timeout_secs, |target| {
-                        let (url, file) = (&url, &file);
-                        async move {
-                            ensure!(
-                                scope.matches(&target) && scope.allowed(&target),
-                                "out-of-scope render resource"
-                            );
-                            if target == *url {
-                                return Ok((
-                                    file.response.status,
-                                    file.response.headers.clone(),
-                                    file.body.as_bytes().to_vec(),
-                                ));
+                    let rendered_page = render::render_when(
+                        &url,
+                        c.render_timeout_secs,
+                        c.render_ready.as_deref(),
+                        |target| {
+                            let (url, file) = (&url, &file);
+                            async move {
+                                ensure!(
+                                    scope.matches(&target) && scope.allowed(&target),
+                                    "out-of-scope render resource"
+                                );
+                                if target == *url {
+                                    return Ok((
+                                        file.response.status,
+                                        file.response.headers.clone(),
+                                        file.body.as_bytes().to_vec(),
+                                    ));
+                                }
+                                let (r, bytes) = http.download(&target, true).await;
+                                ensure!(r.error.is_none(), "render subresource failed");
+                                Ok((r.status, r.headers, bytes))
                             }
-                            let (r, bytes) = http.download(&target, true).await;
-                            ensure!(r.error.is_none(), "render subresource failed");
-                            Ok((r.status, r.headers, bytes))
-                        }
-                    })
+                        },
+                    )
                     .await;
                     drop(permit);
                     match rendered_page {
-                        Ok(dom) => {
+                        Ok(Some(dom)) => {
                             return Ok::<_, anyhow::Error>(
                                 tokio::task::spawn_blocking(move || {
                                     result.rendered(&url, analyze(&url, &file, &dom, &policy));
@@ -504,6 +516,11 @@ pub async fn crawl(
                                 .await?,
                             );
                         }
+                        Ok(None) => result.issues.push(Finding::new(
+                            &url,
+                            "render.inconclusive",
+                            "Readiness deadline expired. Kept the original HTML.",
+                        )),
                         Err(e) => result.issues.push(Finding::new(&url, "render.failed", e)),
                     }
                 } else {

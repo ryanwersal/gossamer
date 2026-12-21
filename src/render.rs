@@ -39,6 +39,25 @@ where
     F: Fn(Url) -> Fut,
     Fut: Future<Output = Result<(u16, BTreeMap<String, String>, Vec<u8>)>>,
 {
+    render_when(url, timeout_secs, None, fetch)
+        .await?
+        .context("browser returned no DOM")
+}
+
+/// Like [render], optionally requiring a CSS selector to match the document.
+/// Returns `Ok(None)` if readiness times out after a successful navigation commit,
+/// including time spent loading blocking resources.
+/// Invalid CSS, failed navigation and browser failures are errors.
+pub async fn render_when<F, Fut>(
+    url: &Url,
+    timeout_secs: u64,
+    ready: Option<&str>,
+    fetch: F,
+) -> Result<Option<String>>
+where
+    F: Fn(Url) -> Fut,
+    Fut: Future<Output = Result<(u16, BTreeMap<String, String>, Vec<u8>)>>,
+{
     let safe = |u: &Url| {
         matches!(u.scheme(), "http" | "https")
             && u.username().is_empty()
@@ -81,7 +100,7 @@ where
             .context("cannot start Node.js (see docs/render.md)")?;
         let mut pipe = child.stdin.take().unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        send(&mut pipe, (url, budget.as_millis()), &[]).await?;
+        send(&mut pipe, (url, budget.as_millis(), ready), &[]).await?;
         let slots = tokio::sync::Semaphore::new(6);
         let mut pending = FuturesUnordered::new();
         let mut remaining = 4 * LIMIT;
@@ -128,13 +147,20 @@ where
         drop(pending);
         drop(pipe);
         let status = child.wait().await?;
+        if status.code() == Some(4) && ready.is_some() {
+            return Ok(None);
+        }
+        ensure!(
+            status.code() != Some(5),
+            "invalid render readiness CSS selector"
+        );
         ensure!(status.code() != Some(3), "render timed out");
         ensure!(
             status.code() != Some(2),
             "cannot load Playwright or launch sandboxed Chromium (see docs/render.md)"
         );
         ensure!(status.success(), "browser rendering failed");
-        dom.context("browser returned no DOM")
+        dom.map(Some).context("browser returned no DOM")
     })
     .await
     .context("render timed out")?
@@ -160,12 +186,72 @@ mod tests {
     #[tokio::test]
     async fn rejects_unsafe_urls_before_launch() {
         for raw in ["file:///tmp/test", "https://user:secret@example.test/"] {
-            let error = render(&Url::parse(raw).unwrap(), 5, |_| async { unreachable!() })
-                .await
-                .unwrap_err();
+            let error = render_when(&Url::parse(raw).unwrap(), 5, Some("body"), |_| async {
+                unreachable!()
+            })
+            .await
+            .unwrap_err();
             assert!(error.to_string().contains("HTTP(S)"));
             assert!(!error.to_string().contains("secret"));
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Node.js, Playwright and Chromium"]
+    async fn local_browser_readiness() -> Result<()> {
+        let url = Url::parse("https://example.test/")?;
+        let fetch = |target: Url| async move {
+            assert_eq!(target.as_str(), "https://example.test/");
+            let html = r#"<body><script>
+                document.querySelector = () => document.body;
+                fetch("https://other.test/blocked");
+                setTimeout(() => {
+                    const marker = document.createElement("span");
+                    marker.hidden = true;
+                    marker.dataset.state = "ready";
+                    document.body.append(marker);
+                }, 850);
+            </script></body>"#;
+            Ok((
+                200,
+                BTreeMap::from([("content-type".into(), "text/html".into())]),
+                html.as_bytes().to_vec(),
+            ))
+        };
+        let marker = r#"span[data-state="ready"]"#;
+        let dom = render_when(&url, 10, Some(marker), fetch).await?.unwrap();
+        assert!(dom.contains(r#"data-state="ready""#));
+        assert!(
+            render_when(&url, 3, Some("#missing"), fetch)
+                .await?
+                .is_none()
+        );
+        let blocked = render_when(&url, 3, Some(marker), |target| async move {
+            if target.path() == "/slow.js" {
+                return std::future::pending().await;
+            }
+            Ok((
+                200,
+                BTreeMap::from([("content-type".into(), "text/html".into())]),
+                br#"<script src="/slow.js"></script>"#.to_vec(),
+            ))
+        })
+        .await?;
+        assert!(blocked.is_none());
+        let error = render_when(&url, 5, Some("["), |_| async { unreachable!() })
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("invalid render readiness CSS selector")
+        );
+        assert!(
+            render_when(&url, 5, Some(marker), |_| async { anyhow::bail!("denied") })
+                .await
+                .is_err()
+        );
+        Ok(())
     }
 
     #[tokio::test]

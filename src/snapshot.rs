@@ -45,7 +45,11 @@ impl Snapshot {
             .filter(|f| {
                 matches!(
                     f.rule.as_str(),
-                    "robots.blocked" | "crawl.limit" | "render.failed" | "render.limit"
+                    "robots.blocked"
+                        | "crawl.limit"
+                        | "render.failed"
+                        | "render.limit"
+                        | "render.inconclusive"
                 )
             })
             .collect();
