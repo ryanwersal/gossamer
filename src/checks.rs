@@ -1,9 +1,38 @@
-use crate::{Finding, Options, Response, Rule};
+use crate::{Finding, Response, Rule, Setting, config::Policy};
 use url::Url;
 
+/// A response check pairs its configuration with one independent evaluator.
+/// Add an entry to [`CHECKS`] to register it for both crawl and replay.
+///
+/// ```
+/// use gossamer::{Rule, Setting, Response, checks::Check, config::Config};
+/// use url::Url;
+///
+/// let check = Check {
+///     rule: Rule::new("budget.bytes", "info", "Response exceeds the byte budget")
+///         .plugin("budget")
+///         .settings(&[Setting::Integer("max")]),
+///     evaluate: |response, settings| {
+///         let max = settings.get("max").and_then(toml::Value::as_integer).unwrap_or(1000);
+///         (response.bytes as u64 > max as u64).then(|| format!("{} bytes", response.bytes))
+///     },
+/// };
+/// let config: Config = toml::from_str(r#"
+///     [rules."budget.bytes"]
+///     severity = "error"
+///     max = 100
+/// "#)?;
+/// let (_, _, _, policy) = config.compile(&[check.rule])?;
+/// let url = Url::parse("https://example.org/")?;
+/// let response = Response { bytes: 101, ..Response::default() };
+/// let mut findings: Vec<_> = check.run(&url, &response, &policy).into_iter().collect();
+/// policy.apply(&mut findings)?;
+/// assert_eq!(findings[0].severity, "error");
+/// # Ok::<(), anyhow::Error>(())
+/// ```
 pub struct Check {
     pub rule: Rule,
-    evaluate: fn(&Response, &toml::Table) -> Option<String>,
+    pub evaluate: fn(&Response, &toml::Table) -> Option<String>,
 }
 
 fn limit(settings: &toml::Table, default: u64) -> u64 {
@@ -49,7 +78,8 @@ pub const CHECKS: &[Check] = &[
             "page.large",
             "info",
             "HTML body exceeds the configured byte budget",
-        ),
+        )
+        .settings(&[Setting::Integer("max")]),
         evaluate: |r, options| {
             (r.page.is_some() && r.bytes as u64 > limit(options, 2_000_000))
                 .then(|| format!("{} bytes", r.bytes))
@@ -60,7 +90,8 @@ pub const CHECKS: &[Check] = &[
             "image.large",
             "info",
             "Image exceeds the configured byte budget",
-        ),
+        )
+        .settings(&[Setting::Integer("max")]),
         evaluate: |r, options| {
             ((200..300).contains(&r.status)
                 && crate::http::is_image(r)
@@ -79,20 +110,30 @@ pub const CHECKS: &[Check] = &[
             "http.slow",
             "info",
             "Request exceeds the time budget in milliseconds",
-        ),
+        )
+        .settings(&[Setting::Integer("max")]),
         evaluate: |r, options| {
             (r.elapsed_ms > limit(options, 3000)).then(|| format!("{} ms", r.elapsed_ms))
         },
     },
 ];
 
-pub fn analyze(url: &Url, response: &Response, options: &Options, findings: &mut Vec<Finding>) {
-    let empty = toml::Table::new();
-    for check in CHECKS {
-        if let Some(evidence) =
-            (check.evaluate)(response, options.get(check.rule.id).unwrap_or(&empty))
-        {
-            findings.push(Finding::new(url, check.rule.id, evidence));
+impl Check {
+    pub fn run(&self, url: &Url, response: &Response, policy: &Policy) -> Option<Finding> {
+        if policy.disabled(self.rule.id, url) {
+            return None;
         }
+        let empty = toml::Table::new();
+        let settings = policy.options.get(self.rule.id).unwrap_or(&empty);
+        let evidence = (self.evaluate)(response, settings)?;
+        Some(Finding::new(url, self.rule.id, evidence))
     }
+}
+
+pub fn analyze(url: &Url, response: &Response, policy: &Policy, findings: &mut Vec<Finding>) {
+    findings.extend(
+        CHECKS
+            .iter()
+            .filter_map(|check| check.run(url, response, policy)),
+    );
 }

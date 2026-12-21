@@ -98,12 +98,13 @@ async fn image_sizes_use_known_lengths_or_bounded_chunk_counts() {
     let oversized = format!("{chunks}1\r\nx\r\n0\r\n\r\n");
     let audit = crawl(&[&oversized]).await.unwrap();
     assert!(audit.findings.iter().any(|f| f.rule == "http.incomplete"));
-    let options = toml::from_str("[\"image.large\"]\nmax=32").unwrap();
+    let config: Config = toml::from_str("[rules.'image.large']\nmax=32").unwrap();
+    let (_, _, _, policy) = config.compile(&engine::rules()).unwrap();
     let mut findings = vec![];
     gossamer::checks::analyze(
         &audit.root,
         &audit.site.responses[&audit.root],
-        &options,
+        &policy,
         &mut findings,
     );
     assert!(

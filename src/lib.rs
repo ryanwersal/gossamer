@@ -2,22 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 
-#[derive(Clone, Copy, Debug)]
-pub struct Rule {
-    pub id: &'static str,
-    pub severity: &'static str,
-    pub description: &'static str,
-}
-
-impl Rule {
-    pub const fn new(id: &'static str, severity: &'static str, description: &'static str) -> Self {
-        Self {
-            id,
-            severity,
-            description,
-        }
-    }
-}
+mod rule;
+pub use rule::{Rule, Setting};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Finding {

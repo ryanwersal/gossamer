@@ -1,4 +1,4 @@
-use crate::{Finding, Options, Rule, Site};
+use crate::{Finding, Options, Rule, Setting, Site};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -9,7 +9,8 @@ pub const RULES: &[Rule] = &[
         "aeo.access",
         "warn",
         "Page robots policy differs from the configured agent expectation",
-    ),
+    )
+    .settings(&[Setting::TokenMap("agents", &["allow", "block", "ignore"])]),
     Rule::new(
         "aeo.content-signal",
         "info",

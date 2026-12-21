@@ -1,4 +1,4 @@
-use crate::{Finding, Options, Rule};
+use crate::{Finding, Options, Rule, Setting};
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use robotstxt::DefaultMatcher;
 use std::collections::BTreeSet;
@@ -9,7 +9,8 @@ pub const RULES: &[Rule] = &[
         "geo.bot-blocked",
         "info",
         "Robots policy blocks an AI agent at a checked URL",
-    ),
+    )
+    .settings(&[Setting::Strings("agents")]),
     Rule::new("geo.llms-missing", "info", "llms.txt is unavailable"),
     Rule::new("geo.llms-empty", "warn", "llms.txt is empty"),
     Rule::new(
@@ -21,7 +22,8 @@ pub const RULES: &[Rule] = &[
         "geo.llms-large",
         "info",
         "llms.txt exceeds the configured byte budget",
-    ),
+    )
+    .settings(&[Setting::Integer("max")]),
     Rule::new(
         "geo.llms-title",
         "warn",

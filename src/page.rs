@@ -1,4 +1,4 @@
-use crate::{Finding, Link, Options, Page, Rule};
+use crate::{Finding, Link, Options, Page, Rule, Setting};
 use scraper::{ElementRef, Html, Selector};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -7,8 +7,8 @@ use url::Url;
 pub const RULES: &[Rule] = &[
     Rule::new("title.missing", "error", "Page title is missing or empty"),
     Rule::new("title.multiple", "error", "Multiple page titles"),
-    Rule::new("title.too-short", "info", "Short page title"),
-    Rule::new("title.too-long", "warn", "Long page title"),
+    Rule::new("title.too-short", "info", "Short page title").settings(&[Setting::Integer("min")]),
+    Rule::new("title.too-long", "warn", "Long page title").settings(&[Setting::Integer("max")]),
     Rule::new("title.same-as-h1", "info", "Title repeats the main heading"),
     Rule::new("title.outside-head", "warn", "Page title outside the head"),
     Rule::new(
@@ -17,8 +17,10 @@ pub const RULES: &[Rule] = &[
         "Meta description is missing or empty",
     ),
     Rule::new("description.multiple", "warn", "Multiple meta descriptions"),
-    Rule::new("description.too-short", "info", "Short meta description"),
-    Rule::new("description.too-long", "warn", "Long meta description"),
+    Rule::new("description.too-short", "info", "Short meta description")
+        .settings(&[Setting::Integer("min")]),
+    Rule::new("description.too-long", "warn", "Long meta description")
+        .settings(&[Setting::Integer("max")]),
     Rule::new(
         "description.outside-head",
         "warn",
@@ -31,10 +33,10 @@ pub const RULES: &[Rule] = &[
         "H1 relies on an image alternative and has no direct text",
     ),
     Rule::new("h1.multiple", "warn", "Multiple H1 headings"),
-    Rule::new("h1.too-long", "info", "Long H1 heading"),
+    Rule::new("h1.too-long", "info", "Long H1 heading").settings(&[Setting::Integer("max")]),
     Rule::new("h2.missing", "info", "No nonempty H2"),
-    Rule::new("h2.multiple", "info", "Multiple H2 headings"),
-    Rule::new("h2.too-long", "info", "Long H2 heading"),
+    Rule::new("h2.multiple", "info", "Multiple H2 headings").optional(),
+    Rule::new("h2.too-long", "info", "Long H2 heading").settings(&[Setting::Integer("max")]),
     Rule::new("heading.empty", "warn", "Empty heading"),
     Rule::new(
         "heading.skipped-level",
@@ -45,21 +47,25 @@ pub const RULES: &[Rule] = &[
         "heading.repeated",
         "info",
         "Heading text repeated on the page",
-    ),
-    Rule::new("content.thin", "warn", "Low word count"),
+    )
+    .optional(),
+    Rule::new("content.thin", "warn", "Low word count").settings(&[Setting::Integer("min")]),
     Rule::new("content.placeholder", "warn", "Placeholder text in body"),
     Rule::new("image.missing-alt", "warn", "Image has no alt attribute"),
     Rule::new(
         "image.empty-alt",
         "info",
         "Check that an image with empty alt is decorative",
-    ),
+    )
+    .optional(),
     Rule::new(
         "image.missing-title",
         "info",
         "Image has no nonblank title attribute",
-    ),
-    Rule::new("image.long-alt", "info", "Long image alternative"),
+    )
+    .optional(),
+    Rule::new("image.long-alt", "info", "Long image alternative")
+        .settings(&[Setting::Integer("max")]),
     Rule::new(
         "image.generic-alt",
         "info",
@@ -81,21 +87,25 @@ pub const RULES: &[Rule] = &[
         "link.no-anchor-text",
         "info",
         "Named internal anchor has no text or image alternative",
-    ),
-    Rule::new("link.empty-anchor", "warn", "Link has no accessible name"),
+    )
+    .optional(),
+    Rule::new("link.empty-anchor", "warn", "Link has no accessible name")
+        .settings(&[Setting::Boolean("include_hidden")]),
     Rule::new(
         "link.generic-anchor",
         "info",
         "Link text is not descriptive",
     ),
-    Rule::new("link.long-anchor", "info", "Long link text"),
+    Rule::new("link.long-anchor", "info", "Long link text").settings(&[Setting::Integer("max")]),
     Rule::new(
         "link.no-internal",
         "info",
         "No followed links to another internal page",
     ),
-    Rule::new("link.high-internal", "info", "Many followed internal links"),
-    Rule::new("link.high-external", "info", "Many followed external links"),
+    Rule::new("link.high-internal", "info", "Many followed internal links")
+        .settings(&[Setting::Integer("max")]),
+    Rule::new("link.high-external", "info", "Many followed external links")
+        .settings(&[Setting::Integer("max")]),
     Rule::new(
         "link.internal-nofollow",
         "info",

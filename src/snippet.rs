@@ -1,4 +1,4 @@
-use crate::{Finding, Options, Page, Rule};
+use crate::{Finding, Options, Page, Rule, Setting};
 use url::Url;
 
 pub const RULES: &[Rule] = &[
@@ -6,12 +6,14 @@ pub const RULES: &[Rule] = &[
         "title.too-wide",
         "warn",
         "Estimated title width exceeds the snippet budget",
-    ),
+    )
+    .settings(&[Setting::Integer("max_pixels")]),
     Rule::new(
         "description.too-wide",
         "warn",
         "Estimated description width exceeds the snippet budget",
-    ),
+    )
+    .settings(&[Setting::Integer("max_pixels")]),
 ];
 
 pub fn analyze(url: &Url, page: &Page, options: &Options) -> Vec<Finding> {

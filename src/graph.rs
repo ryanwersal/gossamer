@@ -1,4 +1,4 @@
-use crate::{Finding, Options, Page, Response, Rule, Site};
+use crate::{Finding, Options, Page, Response, Rule, Setting, Site};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use url::Url;
 
@@ -7,7 +7,8 @@ pub const RULES: &[Rule] = &[
         "graph.orphan",
         "warn",
         "No other internal page links to this page.",
-    ),
+    )
+    .settings(&[Setting::Boolean("include_nonindexable")]),
     Rule::new(
         "graph.unreachable",
         "warn",
@@ -17,7 +18,11 @@ pub const RULES: &[Rule] = &[
         "graph.depth",
         "warn",
         "The shortest navigation path exceeds the click limit.",
-    ),
+    )
+    .settings(&[
+        Setting::Integer("max"),
+        Setting::Boolean("include_nonindexable"),
+    ]),
     Rule::new(
         "sitemap.missing",
         "warn",
@@ -34,22 +39,26 @@ pub const RULES: &[Rule] = &[
         "warn",
         "A sitemap page declares a different canonical URL.",
     ),
-    Rule::new("duplicate.title", "warn", "Multiple pages share a title."),
+    Rule::new("duplicate.title", "warn", "Multiple pages share a title.")
+        .settings(&[Setting::Boolean("include_nonindexable")]),
     Rule::new(
         "duplicate.description",
         "warn",
         "Multiple pages share a meta description.",
-    ),
+    )
+    .settings(&[Setting::Boolean("include_nonindexable")]),
     Rule::new(
         "duplicate.h1",
         "warn",
         "Multiple pages share a primary heading.",
-    ),
+    )
+    .settings(&[Setting::Boolean("include_nonindexable")]),
     Rule::new(
         "duplicate.content",
         "warn",
         "Multiple pages share a content hash.",
-    ),
+    )
+    .settings(&[Setting::Boolean("include_nonindexable")]),
     Rule::new(
         "canonical.unavailable",
         "error",
@@ -65,7 +74,8 @@ pub const RULES: &[Rule] = &[
         "canonical.noindex",
         "error",
         "The canonical target requests exclusion from the index.",
-    ),
+    )
+    .settings(&[Setting::Boolean("ignore_when_all_noindex")]),
     Rule::new(
         "canonical.chain",
         "warn",

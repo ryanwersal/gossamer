@@ -1,4 +1,4 @@
-use crate::{Finding, Options, Rule};
+use crate::{Finding, Options, Rule, Setting};
 use scraper::{ElementRef, Html, Node};
 use std::collections::HashSet;
 use url::{Host, Url};
@@ -44,7 +44,8 @@ pub const RULES: &[Rule] = &[
         "link.localhost",
         "warn",
         "Reference to a loopback or unspecified host",
-    ),
+    )
+    .settings(&[Setting::Boolean("include_same_host")]),
     Rule::new(
         "link.staging",
         "warn",

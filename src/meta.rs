@@ -1,4 +1,4 @@
-use crate::{Finding, Options, Response, Rule};
+use crate::{Finding, Options, Response, Rule, Setting};
 use scraper::{ElementRef, Html, Selector};
 use serde_json::Value;
 use std::{
@@ -13,7 +13,8 @@ pub const RULES: &[Rule] = &[
         "warn",
         "Path or query contains a malformed percent escape",
     ),
-    Rule::new("url.long", "info", "URL exceeds the length threshold"),
+    Rule::new("url.long", "info", "URL exceeds the length threshold")
+        .settings(&[Setting::Integer("max")]),
     Rule::new("url.uppercase", "info", "Path contains uppercase letters"),
     Rule::new("url.underscore", "info", "Path uses underscores"),
     Rule::new("url.space", "warn", "Path contains encoded whitespace"),
@@ -28,12 +29,14 @@ pub const RULES: &[Rule] = &[
         "Path has an empty interior segment",
     ),
     Rule::new("url.repeated-path", "warn", "A path segment repeats"),
-    Rule::new("url.deep", "info", "Path exceeds the segment threshold"),
+    Rule::new("url.deep", "info", "Path exceeds the segment threshold")
+        .settings(&[Setting::Integer("max")]),
     Rule::new(
         "url.parameters",
         "info",
         "URL has multiple query parameters",
-    ),
+    )
+    .settings(&[Setting::Integer("max")]),
     Rule::new(
         "url.tracking",
         "info",

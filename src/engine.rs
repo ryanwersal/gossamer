@@ -126,7 +126,9 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
             },
             e,
         ))
-    } else if status >= 400 && !(policy.aeo && status == 404 && url.path() == "/llms.txt") {
+    } else if status >= 400
+        && !(policy.plugin_enabled(aeo::NAME) && status == 404 && url.path() == "/llms.txt")
+    {
         issues.push(Finding::new(url, "http.error", status))
     } else if (300..400).contains(&status) {
         issues.push(Finding::new(
@@ -162,7 +164,7 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
         issues.append(&mut findings);
         issues.extend(snippet::analyze(url, &page, &policy.options));
         policy.check(url, &html, &mut issues);
-        if policy.aeo {
+        if policy.plugin_enabled(aeo::NAME) {
             issues.extend(aeo::answers::analyze(
                 url,
                 &html,
@@ -175,10 +177,10 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
     } else if http::media_type(&response).eq_ignore_ascii_case("text/css") {
         links = css::stylesheet(url, body);
     }
-    if policy.aeo && markdown_body(url, file) {
+    if policy.plugin_enabled(aeo::NAME) && markdown_body(url, file) {
         links.extend(aeo::markdown::links(url, body));
     }
-    checks::analyze(url, &response, &policy.options, &mut issues);
+    checks::analyze(url, &response, policy, &mut issues);
     Analysis {
         response,
         issues,
@@ -287,7 +289,10 @@ impl Audit {
             if link.kind == "form" || !http::safe(&link.url) {
                 continue;
             }
-            if link.kind == "markdown-alternate" && c.markdown_alternates && policy.aeo {
+            if link.kind == "markdown-alternate"
+                && c.markdown_alternates
+                && policy.plugin_enabled(aeo::NAME)
+            {
                 let mut target = scope.map(&link.url);
                 target.set_fragment(None);
                 if target != url && target.origin() == self.root.origin() {
@@ -350,7 +355,7 @@ impl Audit {
                 audit.rendered += 1;
                 result.rendered(&url, analyze(&url, &file, &dom, policy));
             }
-            if policy.aeo && markdown_body(&url, &file) {
+            if policy.plugin_enabled(aeo::NAME) && markdown_body(&url, &file) {
                 audit.markdown.insert(url.clone(), file.body);
             }
             audit.record(url, result, &scope, c, policy);
@@ -373,7 +378,7 @@ impl Audit {
             &policy.options,
             complete,
         ));
-        if policy.aeo {
+        if policy.plugin_enabled(aeo::NAME) {
             self.findings.extend(aeo::markdown::check_alternates(
                 &self.alternates,
                 &self.site,
@@ -404,7 +409,7 @@ pub async fn crawl(
     snapshot: Option<&Path>,
 ) -> Result<Audit> {
     root.set_fragment(None);
-    let http = Http::new(&root, c, auth, policy.aeo)?;
+    let http = Http::new(&root, c, auth, policy.plugin_enabled(aeo::NAME))?;
     let mut scope = Scope::new(&root, c)?;
     let paths = patterns(&c.render_paths)?;
     ensure!(
@@ -421,7 +426,7 @@ pub async fn crawl(
         todo.push_back(scope.map(&root.join(seed)?));
     }
     let llms = root.join("/llms.txt")?;
-    if policy.aeo
+    if policy.plugin_enabled(aeo::NAME)
         && c.probe_llms
         && !sitemap.contains(&llms)
         && scope.matches(&llms)
@@ -460,8 +465,11 @@ pub async fn crawl(
             let file = if alternate {
                 http.fetch_markdown(&url).await
             } else {
-                http.fetch(&url, policy.aeo && aeo::markdown_path(&url))
-                    .await
+                http.fetch(
+                    &url,
+                    policy.plugin_enabled(aeo::NAME) && aeo::markdown_path(&url),
+                )
+                .await
             };
             let (url, file, policy, mut result) = tokio::task::spawn_blocking(move || {
                 let result = analyze(&url, &file, &file.body, &policy);
@@ -559,7 +567,11 @@ pub async fn crawl(
         }
         let Some(next) = inflight.next().await else {
             // A snapshot holds one representation per URL. Ordinary navigation wins.
-            if policy.aeo && !alternate && !capped && !audit.alternates.is_empty() {
+            if policy.plugin_enabled(aeo::NAME)
+                && !alternate
+                && !capped
+                && !audit.alternates.is_empty()
+            {
                 alternate = true;
                 todo.extend(
                     audit
@@ -583,7 +595,7 @@ pub async fn crawl(
             db.save(&url, &file, rendered.as_deref())?
         }
         audit.rendered += usize::from(rendered.is_some());
-        if policy.aeo && markdown_body(&url, &file) {
+        if policy.plugin_enabled(aeo::NAME) && markdown_body(&url, &file) {
             audit.markdown.insert(url.clone(), file.body);
         }
         let urls = audit.record(url, result, &scope, c, &policy);

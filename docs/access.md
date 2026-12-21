@@ -4,7 +4,7 @@ The AEO plugin checks the robots.txt policy against the pages in the crawl. Only
 
 ## Expectations
 
-Set `agents` under the full rule ID in the options map. Keys match tokens case-insensitively. Each entry replaces one default. The example opts into a training restriction and a separate Google product restriction while disabling one user-fetch check.
+Set `agents` under the full rule ID in the options map. Keys match tokens case-insensitively. A child configuration replaces the corresponding parent token regardless of case. Repeating a token with different casing in one file is an error. Each entry replaces one default. The example opts into a training restriction and a separate Google product restriction while disabling one user-fetch check.
 
 ```toml
 [rules."aeo.access".agents]

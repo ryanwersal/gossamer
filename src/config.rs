@@ -39,7 +39,7 @@ impl FailOn {
 pub struct Config {
     pub fail_on: FailOn,
     pub crawl: Crawl,
-    plugins: Plugins,
+    plugins: BTreeMap<String, bool>,
     pub auth: Auth,
     pub links: links::Config,
     rules: toml::Table,
@@ -67,14 +67,9 @@ impl Custom {
             .unwrap_or(usize::from(self.max_count.is_none()))
     }
 }
-#[derive(Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
-struct Plugins {
-    aeo: Option<bool>,
-}
 
 pub struct Policy {
-    pub aeo: bool,
+    plugins: BTreeMap<&'static str, bool>,
     pub options: Options,
     levels: BTreeMap<String, String>,
     overrides: Vec<(globset::GlobSet, BTreeMap<String, String>)>,
@@ -89,63 +84,13 @@ fn validate(severity: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_options(id: &str, options: &toml::Table) -> Result<()> {
-    for (key, value) in options {
-        let valid = match (id, key.as_str()) {
-            ("title.too-short" | "description.too-short" | "content.thin", "min")
-            | ("title.too-wide" | "description.too-wide", "max_pixels")
-            | (
-                "title.too-long"
-                | "description.too-long"
-                | "h1.too-long"
-                | "h2.too-long"
-                | "image.long-alt"
-                | "link.long-anchor"
-                | "link.high-internal"
-                | "link.high-external"
-                | "page.large"
-                | "image.large"
-                | "http.slow"
-                | "url.long"
-                | "url.deep"
-                | "url.parameters"
-                | "graph.depth"
-                | "geo.llms-large",
-                "max",
-            ) => value.as_integer().is_some_and(|n| n >= 0),
-            ("link.localhost", "include_same_host")
-            | ("link.empty-anchor", "include_hidden")
-            | ("canonical.noindex", "ignore_when_all_noindex")
-            | (
-                "graph.depth"
-                | "graph.orphan"
-                | "duplicate.title"
-                | "duplicate.description"
-                | "duplicate.h1"
-                | "duplicate.content",
-                "include_nonindexable",
-            ) => value.is_bool(),
-            ("aeo.access", "agents") => value.as_table().is_some_and(|t| {
-                t.values()
-                    .all(|v| matches!(v.as_str(), Some("allow" | "block" | "ignore")))
-            }),
-            ("geo.bot-blocked", "agents") => value
-                .as_array()
-                .is_some_and(|a| a.iter().all(toml::Value::is_str)),
-            _ => false,
-        };
-        ensure!(valid, "unknown or invalid setting {key} for {id}");
-    }
-    Ok(())
-}
-
 impl Config {
     pub fn read(path: &Path) -> Result<Self> {
-        Ok(Self::read_with_sources(path)?.0)
+        Ok(Self::read_with_sources(path, &crate::engine::rules())?.0)
     }
 
-    pub fn read_with_sources(path: &Path) -> Result<(Self, Vec<PathBuf>)> {
-        fn load(path: &Path, sources: &mut Vec<PathBuf>) -> Result<toml::Table> {
+    pub fn read_with_sources(path: &Path, registry: &[Rule]) -> Result<(Self, Vec<PathBuf>)> {
+        fn load(path: &Path, sources: &mut Vec<PathBuf>, registry: &[Rule]) -> Result<toml::Table> {
             ensure!(
                 sources.len() < 16,
                 "configuration inheritance too deep or cyclic"
@@ -156,6 +101,15 @@ impl Config {
             let mut table: toml::Table = toml::from_str(&text)?;
             // A severity string overrides only that field, even across extends.
             if let Some(rules) = table.get_mut("rules").and_then(toml::Value::as_table_mut) {
+                // Token keys must agree before merging parent and child tables.
+                for rule in registry {
+                    if let Some(table) = rules.get_mut(rule.id).and_then(toml::Value::as_table_mut)
+                    {
+                        for setting in rule.settings {
+                            setting.normalize(table)?;
+                        }
+                    }
+                }
                 for (id, rule) in rules.iter_mut() {
                     if id != "preset" && rule.is_str() {
                         *rule = toml::Table::from_iter([("severity".into(), rule.clone())]).into();
@@ -169,7 +123,7 @@ impl Config {
                 .as_str()
                 .context("extends must be a relative file path")?;
             ensure!(Path::new(base).is_relative(), "extends must be relative");
-            let mut parent = load(&path.with_file_name(base), sources)?;
+            let mut parent = load(&path.with_file_name(base), sources, registry)?;
             merge(&mut parent, table);
             Ok(parent)
         }
@@ -185,7 +139,7 @@ impl Config {
             }
         }
         let mut sources = Vec::new();
-        Ok((load(path, &mut sources)?.try_into()?, sources))
+        Ok((load(path, &mut sources, registry)?.try_into()?, sources))
     }
     pub fn compile(mut self, rules: &[Rule]) -> Result<(Crawl, Auth, links::Config, Policy)> {
         ensure!(
@@ -206,17 +160,17 @@ impl Config {
             matches!(preset.as_str(), Some("recommended" | "all" | "none")),
             "unknown preset {preset}"
         );
+        let mut plugins = BTreeMap::new();
+        let mut definitions = BTreeMap::new();
         for rule in rules {
+            rule.validate()?;
+            if let Some(name) = rule.plugin {
+                plugins.entry(name).or_insert(true);
+            }
+            definitions.insert(rule.id, rule);
             let level = if preset.as_str() == Some("none")
-                || (preset.as_str() == Some("recommended")
-                    && matches!(
-                        rule.id,
-                        "heading.repeated"
-                            | "h2.multiple"
-                            | "image.empty-alt"
-                            | "image.missing-title"
-                            | "link.no-anchor-text"
-                    )) {
+                || (preset.as_str() == Some("recommended") && !rule.recommended)
+            {
                 "off"
             } else {
                 rule.severity
@@ -227,11 +181,18 @@ impl Config {
                 rule.id
             );
         }
+        for (name, enabled) in self.plugins {
+            *plugins
+                .get_mut(name.as_str())
+                .with_context(|| format!("unknown plugin {name}"))? = enabled;
+        }
         for c in self.custom_rules {
             validate(&c.severity)?;
             ensure!(
-                !c.id.is_empty() && levels.insert(c.id.clone(), c.severity.clone()).is_none(),
-                "duplicate or empty rule {}",
+                !c.id.trim().is_empty()
+                    && c.id != "preset"
+                    && levels.insert(c.id.clone(), c.severity.clone()).is_none(),
+                "invalid or duplicate rule {}",
                 c.id
             );
             ensure!(
@@ -262,7 +223,21 @@ impl Config {
                 *level = s.into();
             }
             if !table.is_empty() {
-                validate_options(&id, &table)?;
+                let settings = definitions.get(id.as_str()).map_or(&[][..], |r| r.settings);
+                for setting in settings {
+                    setting.normalize(&mut table)?;
+                }
+                for (key, value) in &table {
+                    let setting = settings
+                        .iter()
+                        .find(|s| s.name() == key)
+                        .with_context(|| format!("unknown setting {key} for {id}"))?;
+                    ensure!(
+                        setting.accepts(value),
+                        "invalid {key} for {id}, expected {}",
+                        setting.kind()
+                    );
+                }
                 options.insert(id, table);
             }
         }
@@ -278,12 +253,9 @@ impl Config {
             }
             overrides.push((patterns(&o.paths)?, o.rules));
         }
-        let aeo = self.plugins.aeo.unwrap_or(true);
-        if !aeo {
-            for rule in crate::aeo::rules() {
-                if let Some(level) = levels.get_mut(rule.id) {
-                    *level = "off".into();
-                }
+        for rule in rules {
+            if rule.plugin.is_some_and(|p| plugins.get(p) == Some(&false)) {
+                levels.insert(rule.id.into(), "off".into());
                 for (_, settings) in &mut overrides {
                     settings.remove(rule.id);
                 }
@@ -294,7 +266,7 @@ impl Config {
             self.auth,
             self.links,
             Policy {
-                aeo,
+                plugins,
                 levels,
                 options,
                 overrides,
@@ -305,27 +277,37 @@ impl Config {
 }
 
 impl Policy {
+    pub fn plugin_enabled(&self, name: &str) -> bool {
+        self.plugins.get(name) == Some(&true)
+    }
+
+    pub(crate) fn disabled(&self, id: &str, url: &Url) -> bool {
+        matches!(self.level_at(id, url.path()), None | Some("off"))
+    }
+
+    fn level_at(&self, id: &str, path: &str) -> Option<&str> {
+        for (glob, settings) in self.overrides.iter().rev() {
+            if let Some(level) = settings.get(id)
+                && glob.is_match(path)
+            {
+                return Some(level);
+            }
+        }
+        self.levels.get(id).map(String::as_str)
+    }
+
     pub fn severity(&self, id: &str, source: Option<&str>) -> Result<&str> {
-        let level = self
-            .levels
-            .get(id)
-            .with_context(|| format!("unregistered rule {id}"))?;
-        if let Some(source) = source
+        let level = if let Some(source) = source
             && !self.overrides.is_empty()
         {
             let url = Url::parse(source)
                 .ok()
                 .filter(|u| matches!(u.scheme(), "http" | "https"));
-            let path = url.as_ref().map(Url::path).unwrap_or(source);
-            for (glob, settings) in self.overrides.iter().rev() {
-                if let Some(level) = settings.get(id)
-                    && glob.is_match(path)
-                {
-                    return Ok(level);
-                }
-            }
-        }
-        Ok(level)
+            self.level_at(id, url.as_ref().map(Url::path).unwrap_or(source))
+        } else {
+            self.levels.get(id).map(String::as_str)
+        };
+        level.with_context(|| format!("unregistered rule {id}"))
     }
 
     pub fn custom_rules(&self) -> impl Iterator<Item = (&str, String)> {
@@ -340,6 +322,9 @@ impl Policy {
 
     pub fn check(&self, url: &Url, html: &Html, findings: &mut Vec<Finding>) {
         for (rule, sel) in &self.custom {
+            if self.disabled(&rule.id, url) {
+                continue;
+            }
             let count = html.select(sel).count();
             if count < rule.minimum() || count > rule.max_count.unwrap_or(usize::MAX) {
                 findings.push(Finding::new(

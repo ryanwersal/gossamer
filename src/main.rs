@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use gossamer::{
-    Finding,
+    Finding, aeo,
     config::{Config, FailOn},
     engine::{self, Audit},
     links, local, report,
@@ -66,7 +66,7 @@ enum Command {
     Init,
     /// List checks and their configured severities.
     Rules {
-        #[arg(long,value_parser=["aeo"])]
+        #[arg(long)]
         plugin: Option<String>,
         /// Include overrides for this URL or path.
         #[arg(long)]
@@ -184,17 +184,17 @@ async fn run() -> Result<bool> {
             || matches!(&cli.command, Command::Crawl { .. } | Command::Lint { .. }),
         "--citations requires crawl or lint"
     );
+    let rules = engine::rules();
     let (config, sources) = if cli.config.is_some() || path.try_exists()? {
-        Config::read_with_sources(path)?
+        Config::read_with_sources(path, &rules)?
     } else {
         (Config::default(), Vec::new())
     };
     cli.validate_outputs(sources)?;
-    let rules = engine::rules();
     let fail_on = cli.fail_on.unwrap_or(config.fail_on);
     let (mut crawl, auth, mut probes, policy) = config.compile(&rules)?;
     ensure!(
-        policy.aeo || (!cli.aeo && cli.citations.is_none()),
+        policy.plugin_enabled(aeo::NAME) || (!cli.aeo && cli.citations.is_none()),
         "the aeo plugin is disabled in this configuration"
     );
     if cli.aeo {
@@ -214,14 +214,18 @@ async fn run() -> Result<bool> {
     };
     match &cli.command {
         Command::Rules { plugin, path } => {
-            if plugin.is_some() {
-                for rule in gossamer::aeo::rules() {
+            if let Some(name) = plugin {
+                ensure!(
+                    rules.iter().any(|r| r.plugin == Some(name)),
+                    "unknown plugin {name}"
+                );
+            }
+            for rule in &rules {
+                if plugin.is_none() || rule.plugin == plugin.as_deref() {
                     show(rule.id, rule.description, path)?;
                 }
-            } else {
-                for rule in &rules {
-                    show(rule.id, rule.description, path)?;
-                }
+            }
+            if plugin.is_none() {
                 for (id, description) in policy.custom_rules() {
                     show(id, &description, path)?;
                 }
@@ -229,18 +233,25 @@ async fn run() -> Result<bool> {
             return Ok(false);
         }
         Command::Explain { id, path } => {
-            let description = rules
-                .iter()
-                .find(|rule| rule.id == id)
-                .map(|rule| rule.description.to_owned())
-                .or_else(|| {
-                    policy
-                        .custom_rules()
-                        .find(|(key, _)| key == id)
-                        .map(|(_, desc)| desc)
-                })
-                .with_context(|| format!("unknown rule {id}"))?;
-            show(id, &description, path)?;
+            if let Some(rule) = rules.iter().find(|rule| rule.id == id) {
+                show(id, rule.description, path)?;
+                if let Some(name) = rule.plugin {
+                    println!("plugin = {name}");
+                }
+                println!("recommended = {}", rule.recommended);
+                for setting in rule.settings {
+                    println!("{} accepts {}", setting.name(), setting.kind());
+                    if let gossamer::Setting::TokenMap(_, choices) = setting {
+                        println!("allowed values = {}", choices.join(", "));
+                    }
+                }
+            } else {
+                let (_, description) = policy
+                    .custom_rules()
+                    .find(|(key, _)| key == id)
+                    .with_context(|| format!("unknown rule {id}"))?;
+                show(id, &description, path)?;
+            }
             if let Some(options) = policy.options.get(id) {
                 print!("{}", toml::to_string(options)?);
             }
@@ -338,8 +349,11 @@ async fn run() -> Result<bool> {
         }
     };
     if cli.aeo {
-        let ids: std::collections::HashSet<_> =
-            gossamer::aeo::rules().map(|rule| rule.id).collect();
+        let ids: std::collections::HashSet<_> = rules
+            .iter()
+            .filter(|r| r.plugin == Some(aeo::NAME))
+            .map(|r| r.id)
+            .collect();
         findings.retain(|f| {
             ids.contains(f.rule.as_str())
                 || matches!(

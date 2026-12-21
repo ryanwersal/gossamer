@@ -263,6 +263,9 @@ fn inspection_respects_disabled_plugins_and_custom_selector_bounds() {
             .lines()
             .all(|line| line.split_whitespace().nth(1) == Some("off"))
     );
+    let explain = String::from_utf8(run(&dir, &["explain", "aeo.access"], 0)).unwrap();
+    assert!(explain.contains("plugin = aeo") && explain.contains("allow, block, ignore"));
+    run(&dir, &["rules", "--plugin", "unknown"], 2);
     let custom = run(
         &dir,
         &["explain", "site.banner", "--path", "/docs/guide"],

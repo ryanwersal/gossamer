@@ -8,6 +8,8 @@ pub mod citations;
 mod geo;
 pub(crate) mod markdown;
 
+pub const NAME: &str = "aeo";
+
 pub fn rules() -> impl Iterator<Item = Rule> {
     [
         access::RULES,
@@ -18,7 +20,7 @@ pub fn rules() -> impl Iterator<Item = Rule> {
     ]
     .into_iter()
     .flatten()
-    .copied()
+    .map(|rule| rule.plugin(NAME))
 }
 
 pub(crate) fn markdown_path(url: &Url) -> bool {
