@@ -1,5 +1,5 @@
 [tools]
-rust = { version = "1.97.1", components = "rustfmt,clippy,llvm-tools-preview" }
+rust = { version = "1.100.1", components = "rustfmt,clippy,llvm-tools-preview" }
 
 [tasks.fmt]
 run = "cargo fmt"
@@ -47,7 +47,7 @@ run = [
 
 [tasks.coverage]
 description = "Run tests with LLVM coverage and write a browsable report"
-tools = { "aqua:taiki-e/cargo-llvm-cov" = "0.9.0" }
+tools = { "aqua:taiki-e/cargo-llvm-cov" = "0.9.4" }
 run = [
   "cargo llvm-cov --locked --html",
   "cargo llvm-cov report --fail-under-lines 90",

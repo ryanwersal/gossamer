@@ -14,17 +14,17 @@ globset = "0.4"
 httpdate = "1"
 percent-encoding = "2"
 pulldown-cmark = "0.13"
-quick-xml = "0.38"
+quick-xml = "0.43"
 rayon = "1"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "gzip", "brotli", "deflate", "http2", "stream"] }
 robotstxt = "0.3"
-rusqlite = { version = "0.38", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 scraper = "0.25"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 toml = "1"
 url = { version = "2", features = ["serde"] }
 walkdir = "2"

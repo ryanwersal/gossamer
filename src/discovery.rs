@@ -217,15 +217,15 @@ fn locations(xml: &str) -> Result<(bool, Vec<Url>)> {
     let mut urls = vec![];
     loop {
         match reader.read_event()? {
-            Event::Start(e) if depth == 2 && e.name().as_ref() == b"loc" => {
+            Event::Start(e) if depth == 2 && e.name().as_ref() == "loc" => {
                 let raw = reader.read_text(e.name())?;
                 urls.push(Url::parse(&quick_xml::escape::unescape(raw.trim())?)?);
             }
             Event::Start(e) => {
                 if depth == 0 {
-                    index = e.local_name().as_ref() == b"sitemapindex";
+                    index = e.local_name().as_ref() == "sitemapindex";
                     ensure!(
-                        index || e.local_name().as_ref() == b"urlset",
+                        index || e.local_name().as_ref() == "urlset",
                         "unexpected sitemap root"
                     );
                 }
