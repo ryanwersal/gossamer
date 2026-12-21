@@ -81,6 +81,69 @@ enum Command {
     },
 }
 
+fn destination(path: &Path) -> Result<PathBuf> {
+    if path.try_exists()? {
+        return Ok(path.canonicalize()?);
+    }
+    ensure!(
+        !path.is_symlink(),
+        "dangling output symlink {}",
+        path.display()
+    );
+    let absolute = std::path::absolute(path)?;
+    let parent = absolute.parent().context("invalid output path")?;
+    Ok(parent
+        .canonicalize()?
+        .join(absolute.file_name().context("missing output filename")?))
+}
+
+fn protect_inputs(output: &Path, inputs: &[PathBuf]) -> Result<()> {
+    if !output.try_exists()? {
+        return Ok(());
+    }
+    let handle = same_file::Handle::from_path(output)?;
+    for input in inputs {
+        ensure!(
+            same_file::Handle::from_path(input)? != handle,
+            "output {} would overwrite input {}",
+            output.display(),
+            input.display()
+        );
+    }
+    Ok(())
+}
+
+impl Cli {
+    fn validate_outputs(&self, mut inputs: Vec<PathBuf>) -> Result<()> {
+        inputs.extend(self.baseline.iter().chain(&self.citations).cloned());
+        match &self.command {
+            Command::Lint { snapshot } => inputs.push(snapshot.clone()),
+            Command::Diff { before, after } => inputs.extend([before.clone(), after.clone()]),
+            Command::Crawl {
+                snapshot: Some(snapshot),
+                ..
+            } => {
+                let db = destination(snapshot)?;
+                protect_inputs(snapshot, &inputs)?;
+                if let Some(output) = &self.output {
+                    ensure!(
+                        db != destination(output)?,
+                        "snapshot and output share a destination"
+                    );
+                    if snapshot.try_exists()? {
+                        inputs.push(snapshot.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(output) = &self.output {
+            protect_inputs(output, &inputs)?;
+        }
+        Ok(())
+    }
+}
+
 fn read(path: &Path) -> Result<Vec<Finding>> {
     let findings: Vec<Finding> = serde_json::from_slice(&fs::read(path)?)?;
     for (i, f) in findings.iter().enumerate() {
@@ -121,11 +184,12 @@ async fn run() -> Result<bool> {
             || matches!(&cli.command, Command::Crawl { .. } | Command::Lint { .. }),
         "--citations requires crawl or lint"
     );
-    let config = if cli.config.is_some() || path.exists() {
-        Config::read(path)?
+    let (config, sources) = if cli.config.is_some() || path.try_exists()? {
+        Config::read_with_sources(path)?
     } else {
-        Config::default()
+        (Config::default(), Vec::new())
     };
+    cli.validate_outputs(sources)?;
     let rules = engine::rules();
     let fail_on = cli.fail_on.unwrap_or(config.fail_on);
     let (mut crawl, auth, mut probes, policy) = config.compile(&rules)?;
@@ -203,7 +267,11 @@ async fn run() -> Result<bool> {
             let (mut f, mut sources) = if local.is_empty() {
                 (vec![], vec![])
             } else {
-                local::scan(&local, root.as_deref())?
+                let files = local::sources(&local)?;
+                if let Some(output) = &cli.output {
+                    protect_inputs(output, &files)?;
+                }
+                local::scan_files(files, root.as_deref())?
             };
             for s in remote {
                 let url = Url::parse(&s)?;
@@ -241,8 +309,14 @@ async fn run() -> Result<bool> {
                         );
                     }
                     probes.external |= external;
-                    engine::crawl(target, &crawl, &auth, policy.clone(), snapshot.as_deref())
-                        .await?
+                    let audit =
+                        engine::crawl(target, &crawl, &auth, policy.clone(), snapshot.as_deref())
+                            .await?;
+                    // A case-insensitive filesystem may alias two previously absent names.
+                    if let (Some(output), Some(db)) = (&cli.output, snapshot) {
+                        protect_inputs(output, &[db])?;
+                    }
+                    audit
                 }
                 _ => unreachable!(),
             };

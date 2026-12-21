@@ -620,6 +620,7 @@ dependencies = [
  "reqwest",
  "robotstxt",
  "rusqlite",
+ "same-file",
  "scraper",
  "serde",
  "serde_json",

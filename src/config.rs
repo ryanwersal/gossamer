@@ -7,7 +7,10 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use scraper::{Html, Selector};
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 use url::Url;
 
 #[derive(Clone, Copy, Default, Deserialize, clap::ValueEnum)]
@@ -138,8 +141,16 @@ fn validate_options(id: &str, options: &toml::Table) -> Result<()> {
 
 impl Config {
     pub fn read(path: &Path) -> Result<Self> {
-        fn load(path: &Path, depth: usize) -> Result<toml::Table> {
-            ensure!(depth < 16, "configuration inheritance too deep or cyclic");
+        Ok(Self::read_with_sources(path)?.0)
+    }
+
+    pub fn read_with_sources(path: &Path) -> Result<(Self, Vec<PathBuf>)> {
+        fn load(path: &Path, sources: &mut Vec<PathBuf>) -> Result<toml::Table> {
+            ensure!(
+                sources.len() < 16,
+                "configuration inheritance too deep or cyclic"
+            );
+            sources.push(path.to_owned());
             let text = std::fs::read_to_string(path)
                 .with_context(|| format!("reading {}", path.display()))?;
             let mut table: toml::Table = toml::from_str(&text)?;
@@ -158,7 +169,7 @@ impl Config {
                 .as_str()
                 .context("extends must be a relative file path")?;
             ensure!(Path::new(base).is_relative(), "extends must be relative");
-            let mut parent = load(&path.with_file_name(base), depth + 1)?;
+            let mut parent = load(&path.with_file_name(base), sources)?;
             merge(&mut parent, table);
             Ok(parent)
         }
@@ -173,7 +184,8 @@ impl Config {
                 }
             }
         }
-        Ok(load(path, 0)?.try_into()?)
+        let mut sources = Vec::new();
+        Ok((load(path, &mut sources)?.try_into()?, sources))
     }
     pub fn compile(mut self, rules: &[Rule]) -> Result<(Crawl, Auth, links::Config, Policy)> {
         ensure!(
@@ -301,7 +313,9 @@ impl Policy {
         if let Some(source) = source
             && !self.overrides.is_empty()
         {
-            let url = Url::parse(source).ok();
+            let url = Url::parse(source)
+                .ok()
+                .filter(|u| matches!(u.scheme(), "http" | "https"));
             let path = url.as_ref().map(Url::path).unwrap_or(source);
             for (glob, settings) in self.overrides.iter().rev() {
                 if let Some(level) = settings.get(id)

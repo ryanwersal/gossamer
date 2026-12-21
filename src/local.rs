@@ -36,15 +36,22 @@ type ScanResult = (Vec<Finding>, Vec<(String, Url)>);
 /// Check local links and return HTTP(S) destinations for the remote checker.
 /// A supplied root resolves links beginning with a single slash.
 pub fn scan(paths: &[String], root: Option<&Path>) -> Result<ScanResult> {
-    let root = root.map(std::path::absolute).transpose()?;
+    scan_files(sources(paths)?, root)
+}
+
+pub fn sources(paths: &[String]) -> Result<Vec<PathBuf>> {
     let mut sources = BTreeSet::new();
     for input in paths {
         expand(Path::new(input), &mut sources).with_context(|| format!("Scanning {input}"))?;
     }
 
+    Ok(sources.into_iter().collect())
+}
+
+pub fn scan_files(sources: Vec<PathBuf>, root: Option<&Path>) -> Result<ScanResult> {
+    let root = root.map(std::path::absolute).transpose()?;
     let mut anchors = HashMap::new();
     let mut links = Vec::new();
-    let sources: Vec<_> = sources.into_iter().collect();
     let docs: Vec<_> = sources.par_iter().map(|source| read(source)).collect();
     for (source, doc) in sources.into_iter().zip(docs) {
         let path = std::path::absolute(&source)?;
