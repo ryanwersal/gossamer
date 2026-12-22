@@ -49,6 +49,8 @@ The task updates Cargo and the install examples, pushes the version commit and w
 
 If a single job never starts and GitHub confirms it could not assign a hosted runner, the release task retries that job up to twice per workflow. Completed jobs stay intact. Failed steps and manual cancellations stop the release.
 
+If a tagged build never published, a patch release from a newer commit on main skips the reserved patch number. The original tag stays on its original commit.
+
 If an install test fails after publication, rerun the failed jobs in [Actions](https://github.com/ryanwersal/gossamer/actions/workflows/release.yml). Once they pass, run `mise run update-tap` to finish an interrupted tap update. This command only syncs the latest release matching `Cargo.toml`.
 
 ## Performance

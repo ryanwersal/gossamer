@@ -66,6 +66,20 @@ class Workflow(unittest.TestCase):
 
 
 class Release(unittest.TestCase):
+    @patch("release.revisions")
+    def test_patch_preserves_unpublished_tags_on_main_and_can_resume(self, revisions):
+        revisions.side_effect = lambda rev: "commit" if 'tags("v0.1.5")' in rev else ""
+        for current in ("0.1.5", "0.1.6"):
+            self.assertEqual(release.next_version("v0.1.4", current, "patch"), "0.1.6")
+        with self.assertRaises(SystemExit):
+            release.next_version("v0.1.4", "0.1.7", "patch")
+
+    @patch("release.revisions")
+    def test_patch_rejects_a_tag_outside_main(self, revisions):
+        revisions.side_effect = lambda rev: "other" if rev == 'tags("v0.1.5")' else ""
+        with self.assertRaises(SystemExit):
+            release.next_version("v0.1.4", "0.1.4", "patch")
+
     def test_bumps_only_requested_component_and_resets_lower_components(self):
         self.assertEqual(release.bump("2.3.9", "patch"), "2.3.10")
         self.assertEqual(release.bump("2.3.9", "minor"), "2.4.0")

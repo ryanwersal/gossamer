@@ -141,14 +141,23 @@ def wait_for(workflow, sha):
     sys.exit(f"No {workflow} run found for {sha}")
 
 
+def next_version(latest, current, kind):
+    base = latest.removeprefix("v")
+    version = bump(base, kind)
+    # A failed build can leave a reserved patch tag ahead of GitHub Releases.
+    while kind == "patch" and revisions(f'tags("v{version}") & ancestors(main)'):
+        base, version = version, bump(version, kind)
+    if current not in (base, version) or revisions(f'tags("v{version}")'):
+        sys.exit(f"Cannot release v{version} from {current}. Check the manifest and existing tags.")
+    return version
+
+
 def release(current, kind):
     sha = clean_main(".", REPO)
     clean_main(TAP, "ryanwersal/homebrew-tools")
     latest = output("gh", "release", "view", "-R", REPO, "--json", "tagName", "-q", ".tagName")
-    version = bump(latest.removeprefix("v"), kind)
+    version = next_version(latest, current, kind)
     tag = f"v{version}"
-    if current not in (latest[1:], version) or revisions(f'tags("{tag}")'):
-        sys.exit(f"Cannot release {tag} from {current}. Check the manifest and existing tags.")
     if revisions("main & tags()"):
         sys.exit("There are no changes to release on main.")
     if current != version:
