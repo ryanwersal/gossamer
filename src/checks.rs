@@ -107,6 +107,26 @@ pub const CHECKS: &[Check] = &[
     },
     Check {
         rule: Rule::new(
+            "asset.heavy",
+            "warn",
+            "Image, media, font, script, stylesheet, PDF or WebAssembly exceeds the byte budget",
+        )
+        .settings(&[Setting::Integer("max")]),
+        evaluate: |r, options| {
+            let max = limit(options, 1_000_000);
+            if r.status != 200 || r.bytes as u64 <= max || !crate::http::is_asset(r) {
+                return None;
+            }
+            let bound = if r.error.is_some() { "at least " } else { "" };
+            Some(format!(
+                "{}: {bound}{} bytes (max {max})",
+                crate::http::media_type(r),
+                r.bytes
+            ))
+        },
+    },
+    Check {
+        rule: Rule::new(
             "http.slow",
             "info",
             "Request exceeds the time budget in milliseconds",
@@ -136,4 +156,28 @@ pub fn analyze(url: &Url, response: &Response, policy: &Policy, findings: &mut V
             .iter()
             .filter_map(|check| check.run(url, response, policy)),
     );
+}
+
+pub(crate) fn asset_sources(findings: &mut [Finding], sources: &[(String, Url)]) {
+    let mut examples = findings
+        .iter_mut()
+        .filter(|f| f.rule == "asset.heavy")
+        .map(|f| (f.url.as_str(), (&mut f.evidence, None::<&str>)))
+        .collect::<std::collections::HashMap<_, _>>();
+    if examples.is_empty() {
+        return;
+    }
+    for (source, target) in sources {
+        if let Some((_, example)) = examples.get_mut(&target[..url::Position::AfterQuery])
+            && example.is_none_or(|prev| source.as_str() < prev)
+        {
+            *example = Some(source);
+        }
+    }
+    for (evidence, example) in examples.into_values() {
+        if let Some(source) = example {
+            evidence.push_str(", linked from ");
+            evidence.push_str(source.split_once('?').map_or(source, |(path, _)| path));
+        }
+    }
 }

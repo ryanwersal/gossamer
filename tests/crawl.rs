@@ -115,6 +115,46 @@ async fn image_sizes_use_known_lengths_or_bounded_chunk_counts() {
 }
 
 #[tokio::test]
+async fn heavy_assets_use_mime_and_a_strict_configurable_byte_budget() {
+    for (mime, size, heavy) in [
+        ("image/gif", 1_000_000, false),
+        ("Image/Gif; version=89a", 1_000_001, true),
+        ("video/mp4", 9_000_000, true),
+        ("application/javascript", 2_000_000, true),
+        ("font/woff2", 2_000_000, true),
+        ("application/pdf", 2_000_000, true),
+        ("application/json", 2_000_000, false),
+    ] {
+        let reply = format!("200 OK\r\nContent-Type: {mime}\r\nContent-Length: {size}\r\n\r\n");
+        let audit = crawl(&[&reply]).await.unwrap();
+        assert_eq!(
+            audit.findings.iter().any(|f| f.rule == "asset.heavy"),
+            heavy,
+            "{mime} {size}"
+        );
+    }
+
+    let chunked = concat!(
+        "200 OK\r\nContent-Type: audio/mpeg\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "10\r\n0123456789abcdef\r\n10\r\n0123456789abcdef\r\n1\r\nx\r\n0\r\n\r\n"
+    );
+    let audit = crawl(&[chunked]).await.unwrap();
+    let config: Config = toml::from_str("[rules.'asset.heavy']\nmax=32\nseverity='error'").unwrap();
+    let (_, _, _, policy) = config.compile(&engine::rules()).unwrap();
+    let mut findings = vec![];
+    gossamer::checks::analyze(
+        &audit.root,
+        &audit.site.responses[&audit.root],
+        &policy,
+        &mut findings,
+    );
+    policy.apply(&mut findings).unwrap();
+    assert!(findings.iter().any(|f| f.rule == "asset.heavy"
+        && f.severity == "error"
+        && f.evidence == "audio/mpeg: at least 33 bytes (max 32)"));
+}
+
+#[tokio::test]
 async fn cache_validation_is_not_a_redirect_even_with_a_location_header() {
     let audit = crawl(&["304 Not Modified\r\nLocation: /elsewhere\r\n\r\n"])
         .await

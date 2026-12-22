@@ -392,6 +392,7 @@ impl Audit {
             )?);
         }
         let sources = std::mem::take(&mut self.sources);
+        checks::asset_sources(&mut self.findings, &sources);
         self.findings
             .extend(links::check_crawl(sources, &self.site, links, &self.root).await?);
         policy.apply(&mut self.findings)

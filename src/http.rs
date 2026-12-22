@@ -280,8 +280,8 @@ impl Http {
                 || is_html(&response)
                 || media_type(&response).eq_ignore_ascii_case("text/css")
                 || (self.read_markdown && is_markdown(&response));
-            // Count a streamed image only when the headers cannot supply its size.
-            if !retain && (length.is_some() || !is_image(&response)) {
+            // Count streamed assets without buffering them if no length was supplied.
+            if !retain && (length.is_some() || !is_asset(&response)) {
                 return Ok(Vec::new());
             }
             let mut body = Vec::new();
@@ -327,6 +327,26 @@ pub(crate) fn is_image(r: &Response) -> bool {
     media_type(r)
         .split_once('/')
         .is_some_and(|(kind, _)| kind.eq_ignore_ascii_case("image"))
+}
+
+pub(crate) fn is_asset(r: &Response) -> bool {
+    let mime = media_type(r);
+    let Some((kind, _)) = mime.split_once('/') else {
+        return false;
+    };
+    ["image", "font", "video", "audio"]
+        .iter()
+        .any(|s| kind.eq_ignore_ascii_case(s))
+        || [
+            "text/css",
+            "text/javascript",
+            "application/javascript",
+            "application/pdf",
+            "application/wasm",
+            "application/font-woff",
+        ]
+        .iter()
+        .any(|s| mime.eq_ignore_ascii_case(s))
 }
 
 pub fn is_html(r: &Response) -> bool {

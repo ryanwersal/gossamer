@@ -105,9 +105,31 @@ Two optional informational checks can be enabled explicitly.
 `image.long-alt` reports the normalized character count, configured maximum
 and image source. Image source evidence uses `srcset` when `src` is blank or absent.
 
-With asset fetching enabled, `image.large` compares each successful image
+## Asset budgets
+
+With `crawl.assets = true` (the default), `asset.heavy` warns once per
+asset over 1,000,000 bytes. It reports the asset URL, media type, size,
+limit and one referring URL when known. The example is the first source
+in lexical order, with the query omitted. Overrides match the asset path.
+The rule uses the response media type, so an extensionless GIF also counts.
+It covers images, audio, video, fonts, JavaScript, CSS, PDFs and WebAssembly.
+Only HTTP 200 responses from the crawl are measured. Remote link probes
+do not measure asset sizes.
+
+```toml
+[rules."asset.heavy"]
+max = 1000000
+severity = "warn"
+
+[[overrides]]
+paths = ["/downloads/**"]
+rules = { "asset.heavy" = "info" }
+```
+
+The separate informational rule `image.large` compares each successful image
 response with a 100,000-byte default budget. Set `max` on that rule to change
-the budget. The crawler uses the available content length or counts streamed
-bytes without storing the image. A stream interrupted by `crawl.max_bytes`
+the budget. An image can trigger both rules. The crawler uses the available
+content length or counts streamed bytes without storing binary bodies.
+A stream interrupted by `crawl.max_bytes`
 or a read error yields `http.incomplete`. An image that already exceeded
 the budget also reports a lower bound. Decoded sizes can differ from wire sizes.
