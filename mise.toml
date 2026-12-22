@@ -92,7 +92,7 @@ description = "Build and verify the Apple Silicon archive on macOS"
 run = [
   "rustup target add aarch64-apple-darwin",
   "cargo build --locked --release --target aarch64-apple-darwin",
-  "lipo -verify_arch arm64 target/aarch64-apple-darwin/release/gossamer",
+  "lipo target/aarch64-apple-darwin/release/gossamer -verify_arch arm64",
   "codesign --verify target/aarch64-apple-darwin/release/gossamer",
   "tar -czf target/aarch64-apple-darwin/gossamer.tar.gz -C target/aarch64-apple-darwin/release gossamer",
 ]
