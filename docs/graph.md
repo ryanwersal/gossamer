@@ -73,7 +73,8 @@ ignore_when_all_noindex = true
 ## Internal links to redirects
 
 `redirect.internal-link` warns on the **source page** for each distinct
-`<a href>` or `<area href>` whose first same-origin response is
+`<a href>` or `<area href>` whose first response from the crawl origin
+or a [configured first-party domain](links.md#first-party-domains) is
 301, 302, 303, 307 or 308. These are the [Fetch redirect statuses](https://fetch.spec.whatwg.org/#redirect-status).
 The rule still fires if the final page returns 200. A direct 204, a cache
 validation response (304), an external link or an unvisited target does
@@ -106,7 +107,8 @@ severity = "error"
 permanent_only = false
 ```
 
-`crawl` and `lint` use recorded responses with no extra requests. The
+Same-origin checks use recorded responses. First-party probes run only
+during a live crawl. The
 standalone `check` command has no crawl origin. `http.redirect` describes
 the responding URL separately. If upgrading from URL-only evidence,
 review these findings once before refreshing a [baseline](report.md#comparing-runs).

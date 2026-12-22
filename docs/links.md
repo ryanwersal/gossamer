@@ -14,12 +14,13 @@ uncrawled hop on the start origin stays excluded, even after an external redirec
 ## Configuration
 
 The following TOML shows the defaults under `[links]` and two example host
-overrides. Set `external = true` to enable requests. The default User-Agent
+overrides. Set `external = true` to check all remote hosts. The default User-Agent
 uses the installed package version.
 
 ```toml
 [links]
 external = false
+first_party_domains = []
 fragments = true
 external_fragments = false
 allow_private = false
@@ -62,6 +63,35 @@ for hosts where HEAD is unreliable. Transport errors and 408, 425, 429, 500,
 at `backoff_ms` and doubles up to `max_retry_after_secs`. Retry-After seconds
 or an IMF-fixdate can extend the delay. A longer delay than the cap ends the
 probe without retrying early. Waiting releases both concurrency slots.
+
+## First-party domains
+
+Use exact hostnames to check selected sites during a crawl without enabling
+general external probes. This example checks the signup site and the app.
+
+```toml
+[links]
+first_party_domains = ["trial.example.org", "app.example.org"]
+external = false
+```
+
+The list accepts ASCII hostnames (punycode for international names), ignoring
+case and a final dot. Entries cover both HTTP and HTTPS on any port. List each
+subdomain explicitly. Schemes, paths, ports and wildcards are rejected.
+
+- Links to listed hosts count as internal in page-level link rules. A first-hop
+  redirect from a listed navigation link triggers `redirect.internal-link`
+  on its source. The existing `permanent_only` option and source overrides apply.
+- Probes use the link checker's host policies and shared request cache. They
+  never carry crawl credentials. With `external = false`, probes stop before
+  requesting an unlisted host, including on a redirect. Unvisited URLs on the
+  crawl origin stay excluded. A failed first-party HTTP status uses
+  `links.broken` unless classified as an access block.
+- The crawl queue, browser, sitemap, canonical and depth checks stay on the
+  original origin. A listed host receives link probes only. Snapshot replay
+  still classifies links using the configured domains but makes no requests
+  and cannot reproduce remote probe results. Standalone `check` keeps its
+  normal online or `--offline` behavior.
 
 ## Fragments
 

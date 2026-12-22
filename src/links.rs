@@ -1,5 +1,5 @@
 use crate::{
-    Finding, Rule, Site,
+    Finding, Options, Rule, Site, graph,
     http::{is_redirect, redirect_target, retry_after},
 };
 use anyhow::{Result, ensure};
@@ -77,6 +77,8 @@ pub struct HostConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub external: bool,
+    /// Exact hosts eligible for unauthenticated probes during a crawl.
+    pub first_party_domains: Vec<String>,
     pub fragments: bool,
     pub external_fragments: bool,
     pub allow_private: bool,
@@ -97,6 +99,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             external: false,
+            first_party_domains: vec![],
             fragments: true,
             external_fragments: false,
             allow_private: false,
@@ -128,7 +131,7 @@ fn status_issue(status: u16, external_crawl: bool) -> Issue {
 }
 
 enum Outcome {
-    Redirect(Url),
+    Redirect(u16, Url),
     Success(Option<HashSet<String>>),
     Failed(Issue),
 }
@@ -152,6 +155,12 @@ fn host(url: &Url) -> &str {
     url.host_str().unwrap_or_default().trim_end_matches('.')
 }
 
+pub(crate) fn first_party(url: &Url, domains: &[String]) -> bool {
+    domains
+        .iter()
+        .any(|domain| host(url).eq_ignore_ascii_case(domain))
+}
+
 fn credentials(url: &Url) -> bool {
     !url.username().is_empty() || url.password().is_some()
 }
@@ -171,18 +180,18 @@ pub async fn check_crawl(
     config: &Config,
     root: &Url,
 ) -> Result<Vec<Finding>> {
-    check_targets(sources, site, config, Some(root.origin())).await
+    check_targets(sources, site, config, Some((root, &Options::new()))).await
 }
 
-async fn check_targets(
+pub(crate) async fn check_targets(
     sources: Vec<(String, Url)>,
     site: &Site,
     config: &Config,
-    crawl_origin: Option<url::Origin>,
+    crawl: Option<(&Url, &Options)>,
 ) -> Result<Vec<Finding>> {
-    let remote = config
-        .external
-        .then(|| Remote::new(config, &sources, crawl_origin))
+    let probe = config.external || (crawl.is_some() && !config.first_party_domains.is_empty());
+    let remote = probe
+        .then(|| Remote::new(config, &sources, crawl.map(|(root, _)| root.origin())))
         .transpose()?;
     let mut targets = HashMap::<Url, HashSet<String>>::new();
     for (source, target) in sources {
@@ -193,13 +202,31 @@ async fn check_targets(
         .map(|(target, sources)| {
             let remote = remote.as_ref();
             async move {
-                let issue = validate(&target, site, config, remote).await;
-                (target, sources, issue)
+                let mut redirect = None;
+                let issue = validate(&target, site, config, remote, &mut redirect).await;
+                (target, sources, issue, redirect)
             }
         })
         .buffer_unordered(config.concurrency.saturating_mul(4).max(1));
 
-    while let Some((mut target, sources, issue)) = checks.next().await {
+    while let Some((mut target, sources, issue, redirect)) = checks.next().await {
+        if let Some((_, options)) = crawl
+            && let Some((status, location)) = redirect
+            && graph::report_redirect(status, options)
+        {
+            let evidence = graph::redirect_evidence(&target, status, Some(&location));
+            for source in &sources {
+                if let Ok(url) = Url::parse(source)
+                    && let Some(page) = site.responses.get(&url).and_then(|r| r.page.as_ref())
+                    && page
+                        .links
+                        .iter()
+                        .any(|link| link.kind == "a" && link.url == target)
+                {
+                    findings.push(Finding::new(source, "redirect.internal-link", &evidence));
+                }
+            }
+        }
         if let Some((rule, reason)) = issue {
             if credentials(&target) {
                 let _ = target.set_password(None);
@@ -222,6 +249,7 @@ async fn validate(
     site: &Site,
     config: &Config,
     remote: Option<&Remote<'_>>,
+    first_redirect: &mut Option<(u16, Url)>,
 ) -> Option<Issue> {
     let mut current = target.clone();
     let mut seen = HashSet::new();
@@ -252,6 +280,10 @@ async fn validate(
                 return None;
             }
             let remote = remote?;
+            let owned = first_party(&key, &config.first_party_domains);
+            if !config.external && !owned {
+                return None;
+            }
             if remote
                 .crawl_origin
                 .as_ref()
@@ -274,7 +306,12 @@ async fn validate(
                     return missing(&current, |id| ids.contains(id));
                 }
                 Outcome::Failed(issue) => return Some(issue.clone()),
-                Outcome::Redirect(location) => location.clone(),
+                Outcome::Redirect(status, location) => {
+                    if owned && seen.is_empty() {
+                        *first_redirect = Some((*status, location.clone()));
+                    }
+                    location.clone()
+                }
             }
         };
         if !seen.insert(key) {
@@ -545,13 +582,15 @@ impl<'a> Remote<'a> {
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| url.join(s).ok())
             {
-                Some(next) => Outcome::Redirect(next),
+                Some(next) => Outcome::Redirect(status, next),
                 None => Outcome::Failed((BROKEN, "invalid redirect location".into())),
             }
         } else if head && matches!(status, 400 | 403 | 404 | 405 | 501) {
             return Ok(Attempt::Fallback);
         } else {
-            let issue = status_issue(status, self.crawl_origin.is_some());
+            let external =
+                self.crawl_origin.is_some() && !first_party(url, &self.config.first_party_domains);
+            let issue = status_issue(status, external);
             if matches!(status, 408 | 425 | 429 | 500 | 502..=504) {
                 let after = headers
                     .get(header::RETRY_AFTER)
@@ -971,7 +1010,8 @@ mod tests {
             let remote = Remote::new(&config, &sources, None).unwrap();
             let checks = async {
                 for i in order {
-                    let issue = validate(&sources[i].1, &site, &config, Some(&remote)).await;
+                    let issue =
+                        validate(&sources[i].1, &site, &config, Some(&remote), &mut None).await;
                     assert_eq!(
                         issue.as_ref().map(|(_, reason)| reason.as_str()),
                         expected[i],

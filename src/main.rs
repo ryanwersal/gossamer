@@ -300,10 +300,7 @@ async fn run() -> Result<bool> {
         }
         command => {
             let mut audit = match command {
-                Command::Lint { snapshot } => {
-                    probes.external = false;
-                    Audit::replay(&snapshot, &crawl, &policy)?
-                }
+                Command::Lint { snapshot } => Audit::replay(&snapshot, &crawl, &policy)?,
                 Command::Crawl {
                     url,
                     snapshot,

@@ -85,6 +85,7 @@ pub struct Audit {
     pub findings: Vec<Finding>,
     pub rendered: usize,
     sources: Vec<(String, Url)>,
+    replay: bool,
     robots: String,
     markdown: BTreeMap<Url, String>,
     alternates: BTreeMap<Url, BTreeSet<Url>>,
@@ -155,7 +156,8 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
         meta::analyze_page(url, &response, html.as_ref(), &policy.options);
     issues.extend(metadata);
     if let Some(html) = html {
-        let (mut page, mut findings) = page::analyze(url, &html, &policy.options);
+        let (mut page, mut findings) =
+            page::analyze_with_domains(url, &html, &policy.options, &policy.first_party_domains);
         page.links.extend(css::extract(url, &html));
         page.noindex |= header_noindex;
         issues.append(&mut findings);
@@ -341,6 +343,7 @@ impl Audit {
             findings,
             rendered: 0,
             sources: vec![],
+            replay: true,
             robots,
             markdown: BTreeMap::new(),
             alternates: BTreeMap::new(),
@@ -393,8 +396,20 @@ impl Audit {
         }
         let sources = std::mem::take(&mut self.sources);
         checks::asset_sources(&mut self.findings, &sources);
-        self.findings
-            .extend(links::check_crawl(sources, &self.site, links, &self.root).await?);
+        let checked = if self.replay {
+            let mut offline = links.clone();
+            offline.external = false;
+            links::check(sources, &self.site, &offline).await?
+        } else {
+            links::check_targets(
+                sources,
+                &self.site,
+                links,
+                Some((&self.root, &policy.options)),
+            )
+            .await?
+        };
+        self.findings.extend(checked);
         policy.apply(&mut self.findings)
     }
 }
@@ -566,6 +581,7 @@ pub async fn crawl(
         findings,
         rendered: 0,
         sources: vec![],
+        replay: false,
         robots: scope.robots.clone(),
         markdown: BTreeMap::new(),
         alternates: BTreeMap::new(),

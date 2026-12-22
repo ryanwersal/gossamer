@@ -119,6 +119,7 @@ password_env = "GOSSAMER_PASSWORD"
 - Omit `sitemaps` for robots.txt discovery with a /sitemap.xml fallback. Sitemap indexes and additional seeds feed the crawl queue. `include` and `exclude` match URL paths. Exclusions win. Robots and sitemap discovery requests are separate from the page budget.
 - `production_origin` maps production paths to the preview for discovery and graph analysis. Raw canonical diagnostics preserve what appeared in the markup. This makes it possible to check production references on a protected preview.
 - `concurrency` bounds in-flight work. `requests_per_second` paces crawl requests. Set `assets = false` to limit resource fetching. A truncated crawl can affect orphan and duplicate findings.
+- With assets enabled, [`asset.heavy`](docs/page.md#asset-budgets) warns above 1 MB and shows an example referring page. The separate `image.large` advisory starts above 100 kB. Both accept `max` in bytes and a severity.
 
 ## Tune rules
 
@@ -185,6 +186,16 @@ gossamer crawl --external
 ```
 
 `check` probes remote links by default. `crawl` stays on the start origin by default. A direct URL passed to `check` tests that destination. Use `crawl` to discover links on a page. Remote checks share results across sources, fall back from HEAD to GET, respect retry delays, and distinguish blocked requests from confirmed broken links.
+
+To catch redirects to a signup site without checking every third party, add
+the exact hostname to [`links.first_party_domains`](docs/links.md#first-party-domains).
+Gossamer checks these links without forwarding credentials or crawling the other site.
+
+```toml
+[links]
+first_party_domains = ["trial.example.org"]
+external = false
+```
 
 ```toml
 [links]

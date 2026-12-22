@@ -70,6 +70,7 @@ impl Custom {
 
 pub struct Policy {
     plugins: BTreeMap<&'static str, bool>,
+    pub(crate) first_party_domains: Vec<String>,
     pub options: Options,
     levels: BTreeMap<String, String>,
     overrides: Vec<(globset::GlobSet, BTreeMap<String, String>)>,
@@ -142,6 +143,24 @@ impl Config {
         Ok((load(path, &mut sources, registry)?.try_into()?, sources))
     }
     pub fn compile(mut self, rules: &[Rule]) -> Result<(Crawl, Auth, links::Config, Policy)> {
+        for domain in &mut self.links.first_party_domains {
+            if domain.ends_with('.') {
+                domain.pop();
+            }
+            ensure!(
+                domain.len() <= 253
+                    && domain.split('.').all(|label| {
+                        (1..=63).contains(&label.len())
+                            && !label.starts_with('-')
+                            && !label.ends_with('-')
+                            && label
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    }),
+                "links.first_party_domains requires exact hostnames, got {domain:?}"
+            );
+            domain.make_ascii_lowercase();
+        }
         ensure!(
             self.crawl
                 .render_ready
@@ -261,11 +280,13 @@ impl Config {
                 }
             }
         }
+        let first_party_domains = self.links.first_party_domains.clone();
         Ok((
             self.crawl,
             self.auth,
             self.links,
             Policy {
+                first_party_domains,
                 plugins,
                 levels,
                 options,

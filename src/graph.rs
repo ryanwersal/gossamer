@@ -147,9 +147,8 @@ fn html(response: &Response) -> Option<&Page> {
     }
 }
 
-fn redirect_evidence(link: &Url, response: &Response) -> String {
-    let status = response.status;
-    let Some(location) = response.location.as_ref().filter(|url| http::safe(url)) else {
+pub(crate) fn redirect_evidence(link: &Url, status: u16, location: Option<&Url>) -> String {
+    let Some(location) = location.filter(|url| http::safe(url)) else {
         return format!("{link} (HTTP {status}, no usable Location)");
     };
     let mut next = http::redirect_target(link, location.clone());
@@ -199,6 +198,12 @@ fn enabled(options: &Options, rule: &str, setting: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn report_redirect(status: u16, options: &Options) -> bool {
+    http::is_redirect(status)
+        && (matches!(status, 301 | 308)
+            || !enabled(options, "redirect.internal-link", "permanent_only"))
+}
+
 pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
     analyze_with_coverage(root, site, options, true)
 }
@@ -232,7 +237,6 @@ pub fn analyze_with_coverage(
 
     let include_depth = enabled(options, "graph.depth", "include_nonindexable");
     let include_orphans = enabled(options, "graph.orphan", "include_nonindexable");
-    let permanent_only = enabled(options, "redirect.internal-link", "permanent_only");
     let ignore_noindex_targets = enabled(options, "canonical.noindex", "ignore_when_all_noindex")
         && responses
             .values()
@@ -265,15 +269,14 @@ pub fn analyze_with_coverage(
             let Some(dest) = responses.get(&target) else {
                 continue;
             };
-            if http::is_redirect(dest.status)
-                && (!permanent_only || matches!(dest.status, 301 | 308))
+            if report_redirect(dest.status, options)
                 && http::safe(&link.url)
                 && reported.insert(&link.url)
             {
                 findings.push(Finding::new(
                     url,
                     "redirect.internal-link",
-                    redirect_evidence(&link.url, dest),
+                    redirect_evidence(&link.url, dest.status, dest.location.as_ref()),
                 ));
             }
             if target != *url {

@@ -146,6 +146,7 @@ pub const RULES: &[Rule] = &[
 struct Audit<'a> {
     url: &'a Url,
     options: &'a Options,
+    first_party_domains: &'a [String],
     findings: Vec<Finding>,
     internal: usize,
     external: usize,
@@ -539,7 +540,8 @@ impl Audit<'_> {
             return;
         }
         if matches!(url.scheme(), "http" | "https") {
-            let internal = url.host_str() == self.url.host_str();
+            let internal = url.host_str() == self.url.host_str()
+                || crate::links::first_party(&url, self.first_party_domains);
             if !hidden && internal && textless && !label.is_empty() && el.value().name() == "a" {
                 self.report("link.no-anchor-text", raw);
             }
@@ -749,12 +751,22 @@ fn elements(root: ElementRef<'_>) -> impl Iterator<Item = (ElementRef<'_>, bool)
 }
 
 pub fn analyze(url: &Url, html: &Html, options: &Options) -> (Page, Vec<Finding>) {
+    analyze_with_domains(url, html, options, &[])
+}
+
+pub(crate) fn analyze_with_domains(
+    url: &Url,
+    html: &Html,
+    options: &Options,
+    first_party_domains: &[String],
+) -> (Page, Vec<Finding>) {
     static BODY: LazyLock<Selector> =
         LazyLock::new(|| Selector::parse("body").expect("valid body selector"));
     let mut page = Page::default();
     let mut audit = Audit {
         url,
         options,
+        first_party_domains,
         findings: vec![],
         internal: 0,
         external: 0,
