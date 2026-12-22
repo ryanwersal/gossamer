@@ -18,7 +18,7 @@ For Linux and macOS on ARM64 or x86-64, add this pin to your project's `mise.tom
 
 ```toml
 [tools]
-"github:ryanwersal/gossamer" = "0.1.3"
+"github:ryanwersal/gossamer" = "0.1.4"
 
 [tasks.links]
 run = "gossamer check --offline README.md docs"
@@ -31,7 +31,7 @@ mise lock --platform linux-arm64,linux-x64,macos-arm64,macos-x64 github:ryanwers
 mise install --locked
 ```
 
-To try a single command, run `mise exec github:ryanwersal/gossamer@0.1.3 -- gossamer --version`.
+To try a single command, run `mise exec github:ryanwersal/gossamer@0.1.4 -- gossamer --version`.
 
 [Releases](https://github.com/ryanwersal/gossamer/releases) include checksums. Linux binaries use system OpenSSL and are built and tested on Ubuntu 24.04.
 
