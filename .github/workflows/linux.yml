@@ -11,14 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
-    strategy:
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: amd64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -28,9 +21,3 @@ jobs:
         with:
           version: 2026.11.16
       - run: mise run check
-      - run: mise run package
-      - uses: actions/upload-artifact@v6
-        with:
-          name: gossamer-linux-${{ matrix.arch }}
-          path: target/gossamer.tar.gz
-          if-no-files-found: error

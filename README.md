@@ -45,7 +45,11 @@ Run `mise run coverage` for a clean LLVM report in `target/llvm-cov/html/index.h
 
 Run `mise run release patch` from a clean JJ working copy directly on `main`. The other bump choices are `minor` and `major`. Authenticate the GitHub CLI and make sure both repositories can push to `origin`. The task uses a dedicated JJ workspace for [the tap](https://github.com/ryanwersal/homebrew-tools) at `../gossamer-tap`. Set `GOSSAMER_TAP` to use a different path. Both workspaces must be current with `main@origin`.
 
-The task updates Cargo and the install examples, pushes the version commit and waits for Linux and Quality to pass. If the next version is already on main, it uses that commit. The tag triggers native builds, GitHub publication with SHA256SUMS and mise install tests on all four platforms. The local task then pushes the cask with the published macOS checksums. Keep it running until the tap update completes. For custom release notes, commit `docs/releases/<version>.md` before running the task.
+The task updates Cargo and the install examples, pushes the version commit and waits for Linux and Quality to pass. If the next version is already on main, it uses that commit. For custom release notes, commit `docs/releases/<version>.md` before running the task.
+
+The tag starts three packaging jobs. Linux x86-64, Linux ARM64 and Intel macOS each run the native binary. The Intel Mac also runs `mise run package:apple-silicon` to cross-compile the ARM64 archive and verify its architecture and code signature. Running the [Release workflow](https://github.com/ryanwersal/gossamer/actions/workflows/release.yml) manually builds all four archives without publishing.
+
+On a tag push, the publisher checks the tag against the manifest and publishes the four archives and `SHA256SUMS`. One Ubuntu x86-64 job installs the published version through mise and checks the CLI. Keep the local release task running until it pushes the cask with both macOS checksums.
 
 If a single job never starts and GitHub confirms it could not assign a hosted runner, the release task retries that job up to twice per workflow. Completed jobs stay intact. Failed steps and manual cancellations stop the release.
 

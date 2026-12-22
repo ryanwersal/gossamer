@@ -180,8 +180,8 @@ def verify_package(version):
     target = os.environ["TARGET"]
     if TARGETS[target] not in output("file", "-b", binary):
         sys.exit(f"Expected {target} binary")
-    if output(binary, "--version") != f"gossamer {version}" or os.environ["GITHUB_REF_NAME"] != f"v{version}":
-        sys.exit("Version mismatch between the binary, manifest and release tag")
+    if output(binary, "--version") != f"gossamer {version}":
+        sys.exit("Version mismatch between the binary and manifest")
 
 
 def publish(version):

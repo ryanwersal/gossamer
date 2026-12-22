@@ -82,13 +82,23 @@ tools = { python = "3.14.6", gh = "2.106.0", jj = "0.48.0" }
 run = 'python tools/release.py release "$usage_bump"'
 
 [tasks."package:release"]
-description = "Verify the native binary against the release target and tag"
+description = "Verify the native binary against the release target and manifest"
 depends = ["package"]
 tools = { python = "3.14.6" }
 run = "python tools/release.py verify"
 
+[tasks."package:apple-silicon"]
+description = "Build and verify the Apple Silicon archive on macOS"
+run = [
+  "rustup target add aarch64-apple-darwin",
+  "cargo build --locked --release --target aarch64-apple-darwin",
+  "lipo -verify_arch arm64 target/aarch64-apple-darwin/release/gossamer",
+  "codesign --verify target/aarch64-apple-darwin/release/gossamer",
+  "tar -czf target/aarch64-apple-darwin/gossamer.tar.gz -C target/aarch64-apple-darwin/release gossamer",
+]
+
 [tasks.publish]
-description = "Publish all four native archives from the release workflow"
+description = "Publish all four archives from the release workflow"
 tools = { python = "3.14.6", gh = "2.106.0" }
 run = "python tools/release.py publish"
 

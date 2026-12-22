@@ -10,7 +10,7 @@ from unittest.mock import call, patch
 import release
 
 UNASSIGNED = {
-    "databaseId": 42, "name": "install (macos-26)", "conclusion": "cancelled", "steps": [],
+    "databaseId": 42, "name": "package (macos-15-intel, darwin_amd64)", "conclusion": "cancelled", "steps": [],
 }
 NO_RUNNER = json.dumps([{
     "annotation_level": "failure",
@@ -101,6 +101,19 @@ class Release(unittest.TestCase):
                 self.assertIn("0.1.1", Path(file).read_text())
             self.assertIn(dependency, Path("Cargo.lock").read_text())
             self.assertIn("Compare with v0.1.0", Path("README.md").read_text())
+
+    @patch.dict(os.environ, TARGET="darwin_amd64")
+    @patch("release.output")
+    def test_native_package_requires_matching_architecture_and_version(self, output):
+        intel = "Mach-O 64-bit executable x86_64"
+        output.side_effect = [intel, "gossamer 1.2.3"]
+        release.verify_package("1.2.3")
+        output.side_effect = ["Mach-O 64-bit executable arm64"]
+        with self.assertRaisesRegex(SystemExit, "darwin_amd64"):
+            release.verify_package("1.2.3")
+        output.side_effect = [intel, "gossamer 1.2.2"]
+        with self.assertRaisesRegex(SystemExit, "Version mismatch"):
+            release.verify_package("1.2.3")
 
     @patch.dict(os.environ, GITHUB_REF="refs/tags/v1.2.3")
     @patch("release.run")
