@@ -129,6 +129,7 @@ fail_on = "error"
 [rules]
 preset = "recommended"
 "page.large" = { max = 1000000, severity = "error" }
+"redirect.internal-link" = "error"
 "image.empty-alt" = "off"
 
 [rules."title.too-long"]
@@ -145,6 +146,8 @@ selector = "meta[property='og:image'][content]"
 min_count = 1
 severity = "warn"
 ```
+
+The [internal redirect rule](docs/graph.md#internal-links-to-redirects) warns by default. The example above makes an internal navigation link that redirects fail CI, even when the destination eventually returns 200.
 
 Omit `extends` for a standalone file. Inherited paths resolve relative to the configuration file. Tables merge recursively and arrays replace earlier arrays. A rule string such as `"page.large" = "error"` changes only severity, preserving an inherited byte limit. Unknown IDs, invalid levels and options the rule cannot use fail before scanning.
 

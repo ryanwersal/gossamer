@@ -1,4 +1,4 @@
-use crate::{Finding, Options, Page, Response, Rule, Setting, Site};
+use crate::{Finding, Options, Page, Response, Rule, Setting, Site, http};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use url::Url;
 
@@ -124,9 +124,10 @@ pub const RULES: &[Rule] = &[
     Rule::new("redirect.loop", "error", "A redirect leads back to itself."),
     Rule::new(
         "redirect.internal-link",
-        "info",
-        "An internal navigation link goes through a redirect.",
-    ),
+        "warn",
+        "Internal link redirects. Link directly to the intended destination.",
+    )
+    .settings(&[Setting::Boolean("permanent_only")]),
 ];
 
 type Responses<'a> = BTreeMap<Url, &'a Response>;
@@ -146,8 +147,17 @@ fn html(response: &Response) -> Option<&Page> {
     }
 }
 
-fn redirects(response: &Response) -> bool {
-    matches!(response.status, 301 | 302 | 303 | 307 | 308)
+fn redirect_evidence(link: &Url, response: &Response) -> String {
+    let status = response.status;
+    let Some(location) = response.location.as_ref().filter(|url| http::safe(url)) else {
+        return format!("{link} (HTTP {status}, no usable Location)");
+    };
+    let mut next = http::redirect_target(link, location.clone());
+    // A server-generated Location can contain signed query parameters.
+    if next.query().is_some() {
+        next.set_query(Some("[redacted]"));
+    }
+    format!("{link} (HTTP {status} -> {next})")
 }
 
 fn alternate(url: &Url, page: &Page) -> Option<Url> {
@@ -222,6 +232,7 @@ pub fn analyze_with_coverage(
 
     let include_depth = enabled(options, "graph.depth", "include_nonindexable");
     let include_orphans = enabled(options, "graph.orphan", "include_nonindexable");
+    let permanent_only = enabled(options, "redirect.internal-link", "permanent_only");
     let ignore_noindex_targets = enabled(options, "canonical.noindex", "ignore_when_all_noindex")
         && responses
             .values()
@@ -235,7 +246,7 @@ pub fn analyze_with_coverage(
     let mut indexable = BTreeSet::new();
     for (url, response) in &responses {
         let listed = sitemap.contains(url);
-        if redirects(response) {
+        if http::is_redirect(response.status) {
             if let Some(target) = response.location.as_ref().map(key) {
                 if listed {
                     findings.push(Finding::new(url, "sitemap.redirect", &target));
@@ -247,16 +258,26 @@ pub fn analyze_with_coverage(
             continue;
         }
         let Some(page) = html(response) else { continue };
-        let links: BTreeSet<_> = page
-            .links
-            .iter()
-            .filter(|link| link.kind == "a")
-            .map(|link| key(&link.url))
-            .filter(|target| target != url && responses.contains_key(target))
-            .collect();
-        for link in &page.links {
-            if link.kind == "a" && responses.get(&key(&link.url)).is_some_and(|r| redirects(r)) {
-                findings.push(Finding::new(url, "redirect.internal-link", &link.url));
+        let mut links = BTreeSet::new();
+        let mut reported = BTreeSet::new();
+        for link in page.links.iter().filter(|link| link.kind == "a") {
+            let target = key(&link.url);
+            let Some(dest) = responses.get(&target) else {
+                continue;
+            };
+            if http::is_redirect(dest.status)
+                && (!permanent_only || matches!(dest.status, 301 | 308))
+                && http::safe(&link.url)
+                && reported.insert(&link.url)
+            {
+                findings.push(Finding::new(
+                    url,
+                    "redirect.internal-link",
+                    redirect_evidence(&link.url, dest),
+                ));
+            }
+            if target != *url {
+                links.insert(target);
             }
         }
         navigation.insert(url.clone(), links);
@@ -272,7 +293,7 @@ pub fn analyze_with_coverage(
                 ));
             }
             if let Some(dest) = responses.get(&target) {
-                if redirects(dest) {
+                if http::is_redirect(dest.status) {
                     findings.push(Finding::new(url, "canonical.redirect", &target));
                 } else if !ignore_noindex_targets && html(dest).is_some_and(|p| p.noindex) {
                     findings.push(Finding::new(url, "canonical.noindex", &target));
@@ -445,7 +466,7 @@ fn languages(url: &Url, page: &Page, responses: &Responses<'_>, findings: &mut V
             continue;
         };
         let evidence = format!("{language} -> {target}");
-        if redirects(response) {
+        if http::is_redirect(response.status) {
             findings.push(Finding::new(url, "hreflang.redirect", evidence));
             continue;
         }
@@ -597,7 +618,7 @@ mod tests {
     fn navigation_counts_clicks_and_distinguishes_disconnected_groups() {
         let mut site = Site::default();
         redirect(&mut site, "/", "/start");
-        let mut start = page(&["/a", "/old#one", "/old#two"]);
+        let mut start = page(&["/a", "/old#one", "/old#two", "/old#one"]);
         for kind in ["image", "canonical", "hreflang", "script", "stylesheet"] {
             start.links.push(Link {
                 kind: kind.into(),
@@ -620,16 +641,82 @@ mod tests {
         assert_eq!(affected(&f, "graph.orphan"), [url("/alone")]);
         assert_eq!(affected(&f, "graph.unreachable"), [url("/x"), url("/y")]);
         let redirects: Vec<_> = f
-            .iter()
+            .into_iter()
             .filter(|item| item.rule == "redirect.internal-link")
-            .map(|item| (&item.url, &item.evidence))
             .collect();
-        let start = url("/start").to_string();
         assert_eq!(
             redirects,
+            ["one", "two"].map(|id| Finding::new(
+                url("/start"),
+                "redirect.internal-link",
+                format!("https://example.org/old#{id} (HTTP 301 -> https://example.org/b#{id})"),
+            ))
+        );
+    }
+
+    #[test]
+    fn internal_redirects_match_the_first_response_even_when_the_destination_succeeds() {
+        let mut site = Site::default();
+        let statuses = [200, 204, 206, 300, 301, 302, 303, 304, 307, 308, 404, 503];
+        let mut source = page(&["/unknown", "https://elsewhere.test/old"]);
+        redirect(&mut site, "https://elsewhere.test/old", "/final");
+        for status in statuses {
+            let target = url(&format!("/go?s={status}"));
+            source.links.push(Link {
+                kind: "a".into(),
+                url: target.clone(),
+                text: String::new(),
+            });
+            site.responses.insert(
+                target,
+                Response {
+                    status,
+                    location: Some(url("/final")),
+                    ..Default::default()
+                },
+            );
+        }
+        add(&mut site, "/", source);
+        add(&mut site, "/final", page(&[]));
+
+        for (permanent_only, expected) in [
+            (false, vec![301, 302, 303, 307, 308]),
+            (true, vec![301, 308]),
+        ] {
+            let options = toml::from_str(&format!(
+                "['redirect.internal-link']\npermanent_only = {permanent_only}"
+            ))
+            .unwrap();
+            let found: Vec<_> = analyze(&url("/"), &site, &options)
+                .into_iter()
+                .filter(|f| f.rule == "redirect.internal-link")
+                .map(|f| f.evidence)
+                .collect();
+            let expected: Vec<_> = expected.into_iter().map(|status| {
+                format!("https://example.org/go?s={status} (HTTP {status} -> https://example.org/final)")
+            }).collect();
+            assert_eq!(found, expected);
+        }
+    }
+
+    #[test]
+    fn evidence_respects_explicit_fragments_and_does_not_disclose_redirect_secrets() {
+        let mut site = Site::default();
+        add(&mut site, "/", page(&["/old#start", "/invalid", "/go"]));
+        redirect(&mut site, "/old", "/new?token=secret#end");
+        redirect(&mut site, "/invalid", "https://user:secret@example.org/new");
+        redirect(&mut site, "/go", "https://elsewhere.test/welcome");
+        let found: Vec<_> = analyze(&url("/"), &site, &Options::new())
+            .into_iter()
+            .filter(|f| f.rule == "redirect.internal-link")
+            .map(|f| f.evidence)
+            .collect();
+        assert_eq!(
+            found,
             [
-                (&start, &url("/old#one").to_string()),
-                (&start, &url("/old#two").to_string())
+                "https://example.org/go (HTTP 301 -> https://elsewhere.test/welcome)",
+                "https://example.org/invalid (HTTP 301, no usable Location)",
+                "https://example.org/old#start (HTTP 301 -> https://example.org/new?[redacted]#end)",
             ]
         );
     }

@@ -115,6 +115,65 @@ fn diff_reports_warnings_even_when_the_gate_passes() {
 }
 
 #[test]
+fn internal_redirects_gate_the_linking_page_on_preview_replay() -> anyhow::Result<()> {
+    use gossamer::{Response, http::Download, snapshot::Snapshot};
+    use url::Url;
+
+    let dir = tempdir()?;
+    let root = Url::parse("https://preview.example.org/")?;
+    let production = Url::parse("https://example.org/")?;
+    let db = Snapshot::create(&dir.path().join("site.db"), &root, &Default::default(), &[])?;
+    for (path, status, body) in [
+        (
+            "/",
+            200,
+            r#"<a href="https://example.org/old#abc">Guide</a>
+                     <area href="/old#abc" alt="Map">
+                     <img src="/asset"><a href="/new#abc">Direct</a>"#,
+        ),
+        ("/old", 308, ""),
+        ("/asset", 302, ""),
+        ("/new", 200, r#"<h1 id="abc">Guide</h1>"#),
+    ] {
+        db.save(
+            &root.join(path)?,
+            &Download {
+                response: Response {
+                    status,
+                    headers: [("content-type".into(), "text/html".into())].into(),
+                    location: (status >= 300).then_some(production.join("/new")?),
+                    ..Default::default()
+                },
+                body: body.into(),
+            },
+            None,
+        )?;
+    }
+    db.finish(Some(&production), "", &[])?;
+    let args = ["lint", "site.db", "--format", "json"];
+    let config = dir.path().join("gossamer.toml");
+    fs::write(
+        &config,
+        "[rules]\npreset='none'\n'redirect.internal-link'='error'",
+    )?;
+    let issues: Vec<Finding> = serde_json::from_slice(&run(&dir, &args, 1))?;
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].url, root.as_str());
+    assert_eq!(issues[0].rule, "redirect.internal-link");
+    assert_eq!(issues[0].severity, "error");
+    assert_eq!(
+        issues[0].evidence,
+        "https://preview.example.org/old#abc (HTTP 308 -> https://preview.example.org/new#abc)"
+    );
+    fs::write(
+        &config,
+        "[rules]\npreset='none'\n'redirect.internal-link'='off'",
+    )?;
+    assert_eq!(run(&dir, &args, 0).trim_ascii(), b"[]");
+    Ok(())
+}
+
+#[test]
 fn inherited_limits_and_path_severities_drive_replay_and_inspection() {
     use gossamer::{Response, http::Download, snapshot::Snapshot};
     use url::Url;

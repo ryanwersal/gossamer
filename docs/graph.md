@@ -70,9 +70,49 @@ include_nonindexable = true
 ignore_when_all_noindex = true
 ```
 
-## Redirects and canonicals
+## Internal links to redirects
 
-`redirect.internal-link` reports each distinct linked redirect per source page.
+`redirect.internal-link` warns on the **source page** for each distinct
+`<a href>` or `<area href>` whose first same-origin response is
+301, 302, 303, 307 or 308. These are the [Fetch redirect statuses](https://fetch.spec.whatwg.org/#redirect-status).
+The rule still fires if the final page returns 200. A direct 204, a cache
+validation response (304), an external link or an unvisited target does
+not trigger it. A redirect from an internal URL to another site does.
+
+For example, a finding on `/pricing/` with evidence
+`https://example.org/old#plans (HTTP 308 -> https://example.org/new#plans)`
+identifies the link to edit on `/pricing/`. The arrow shows the first hop.
+Check for chains, loops or broken fragments before choosing a replacement.
+The original fragment carries over unless the redirect supplies its own
+[under RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.2).
+The rule masks query values in the redirect destination. It retains the
+original linked URL for matching. A missing or unsafe destination is
+reported as `no usable Location`.
+
+For ordinary content, link directly to the [canonical URL](https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls).
+Keep permanent redirects for old bookmarks and external links.
+[Screaming Frog](https://www.screamingfrog.co.uk/seo-spider/issues/response-codes/internal-redirection-3xx/)
+and [Sitebulb](https://sitebulb.com/hints/redirects/internal-redirected-urls/)
+recommend updating the internal links. Review temporary routing such as
+sign-in and locale selection before changing those links.
+
+To fail CI on any internal navigation redirect, use the following policy
+with the default `fail_on = "error"`. Set `permanent_only = true` to
+restrict this one rule to 301 and 308. Path overrides match the source.
+
+```toml
+[rules."redirect.internal-link"]
+severity = "error"
+permanent_only = false
+```
+
+`crawl` and `lint` use recorded responses with no extra requests. The
+standalone `check` command has no crawl origin. `http.redirect` describes
+the responding URL separately. If upgrading from URL-only evidence,
+review these findings once before refreshing a [baseline](report.md#comparing-runs).
+
+## Redirect chains and canonicals
+
 `canonical.redirect` and `canonical.noindex` identify unsuitable canonical targets.
 
 The page declaring a canonical receives `canonical.unavailable` (error) when
