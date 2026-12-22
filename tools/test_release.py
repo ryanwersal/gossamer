@@ -115,6 +115,19 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "Version mismatch"):
             release.verify_package("1.2.3")
 
+    @patch("release.run")
+    @patch("release.output")
+    def test_install_checks_the_published_version_before_running_rules(self, output, run):
+        cli = ("mise", "exec", "github:ryanwersal/gossamer@1.2.3", "--", "gossamer")
+        output.return_value = "gossamer 1.2.2"
+        with self.assertRaisesRegex(SystemExit, "1.2.3"):
+            release.verify_install("1.2.3")
+        output.assert_called_once_with(*cli, "--version")
+        run.assert_not_called()
+        output.return_value = "gossamer 1.2.3"
+        release.verify_install("1.2.3")
+        run.assert_called_once_with(*cli, "rules", "--plugin", "aeo")
+
     @patch.dict(os.environ, GITHUB_REF="refs/tags/v1.2.3")
     @patch("release.run")
     def test_publication_requires_matching_tag_and_all_four_archives(self, run):

@@ -12,7 +12,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
@@ -20,4 +20,29 @@ jobs:
       - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5
         with:
           version: 2026.11.16
-      - run: mise run check
+      - run: mise run check:static
+      - run: mise run test:tools
+      - run: mise run audit
+      - id: coverage
+        run: mise run coverage
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() && steps.coverage.outcome != 'skipped' }}
+        with:
+          name: rust-coverage
+          path: target/llvm-cov/html
+          if-no-files-found: error
+      - run: mise run test:docs
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.before || 'v0.1.0' }}
+          path: target/reference
+          persist-credentials: false
+      - run: mise run build:reference
+      - id: performance
+        run: mise run bench --baseline target/reference/target/release/gossamer
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() && steps.performance.outcome != 'skipped' }}
+        with:
+          name: performance
+          path: target/perf.json
+          if-no-files-found: error

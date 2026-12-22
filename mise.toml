@@ -23,6 +23,9 @@ run = "cargo deny --locked check advisories sources"
 [tasks.test]
 run = "cargo test --locked"
 
+[tasks."test:docs"]
+run = "cargo test --locked --release --doc"
+
 [tasks."test:tools"]
 tools = { python = "3.14.6" }
 run = "python -B -m unittest discover -s tools"
@@ -30,12 +33,18 @@ run = "python -B -m unittest discover -s tools"
 [tasks."test:aeo"]
 run = "cargo test --locked many_paths -- --ignored --nocapture"
 
-[tasks.check]
-description = "Check formatting, lints, documentation and tests"
+[tasks."check:static"]
+description = "Check formatting, lints and documentation"
 run = [
   { task = "fmt:check" },
   { task = "lint" },
   { task = "docs:check" },
+]
+
+[tasks.check]
+description = "Check formatting, lints, documentation and tests"
+run = [
+  { task = "check:static" },
   { task = "test" },
   { task = "test:tools" },
 ]
@@ -102,7 +111,13 @@ description = "Publish all four archives from the release workflow"
 tools = { python = "3.14.6", gh = "2.106.0" }
 run = "python tools/release.py publish"
 
+[tasks."test:install"]
+description = "Install the Gossamer version in Cargo.toml through mise and check the CLI"
+tools = { python = "3.14.6" }
+run = "python tools/release.py test-install"
+
 [tasks.update-tap]
 description = "Sync the Homebrew cask to the latest published version"
+depends = ["test:install"]
 tools = { python = "3.14.6", gh = "2.106.0", jj = "0.48.0" }
 run = "python tools/release.py update-tap"

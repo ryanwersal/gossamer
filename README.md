@@ -41,21 +41,23 @@ Use `mise run check` for formatting, strict Clippy and rustdoc checks, Rust test
 
 Run `mise run coverage` for a clean LLVM report in `target/llvm-cov/html/index.html`. CI publishes the report and requires 90% line coverage. This metric includes Rust unit tests inside source files. Integration test files and the optional JavaScript helper are excluded.
 
+One Linux job checks each push to main and each pull request. It runs the Rust unit and integration tests under coverage, then runs the doctest separately. The same job runs static checks, tooling tests, the dependency audit and the performance comparison.
+
 ### Releasing
 
 Run `mise run release patch` from a clean JJ working copy directly on `main`. The other bump choices are `minor` and `major`. Authenticate the GitHub CLI and make sure both repositories can push to `origin`. The task uses a dedicated JJ workspace for [the tap](https://github.com/ryanwersal/homebrew-tools) at `../gossamer-tap`. Set `GOSSAMER_TAP` to use a different path. Both workspaces must be current with `main@origin`.
 
-The task updates Cargo and the install examples, pushes the version commit and waits for Linux and Quality to pass. If the next version is already on main, it uses that commit. For custom release notes, commit `docs/releases/<version>.md` before running the task.
+The task updates Cargo and the install examples, pushes the version commit and waits for Linux CI to pass. If the next version is already on main, it uses that commit. For custom release notes, commit `docs/releases/<version>.md` before running the task.
 
 The tag starts three packaging jobs. Linux x86-64, Linux ARM64 and Intel macOS each run the native binary. The Intel Mac also runs `mise run package:apple-silicon` to cross-compile the ARM64 archive and verify its architecture and code signature. Running the [Release workflow](https://github.com/ryanwersal/gossamer/actions/workflows/release.yml) manually builds all four archives without publishing.
 
-On a tag push, the publisher checks the tag against the manifest and publishes the four archives and `SHA256SUMS`. One Ubuntu x86-64 job installs the published version through mise and checks the CLI. Keep the local release task running until it pushes the cask with both macOS checksums.
+On a tag push, the publication job checks the tag against the manifest and publishes the four archives and `SHA256SUMS`. Its final step runs `mise run test:install` on Ubuntu x86-64 to check the published CLI. Keep the local release task running until it pushes the cask with both macOS checksums.
 
 If a single job never starts and GitHub confirms it could not assign a hosted runner, the release task retries that job up to twice per workflow. Completed jobs stay intact. Failed steps and manual cancellations stop the release.
 
 If a tagged build never published, a patch release from a newer commit on main skips the reserved patch number. The original tag stays on its original commit.
 
-If an install test fails after publication, rerun the failed jobs in [Actions](https://github.com/ryanwersal/gossamer/actions/workflows/release.yml). Once they pass, run `mise run update-tap` to finish an interrupted tap update. This command only syncs the latest release matching `Cargo.toml`.
+If publication succeeded but the install check or tap update failed, leave the published release intact. From the matching checkout, run `mise run update-tap` to repeat the install check locally and sync the cask. This command only syncs the latest release matching `Cargo.toml`.
 
 ## Performance
 
@@ -72,7 +74,7 @@ The benchmark generates 256 HTML pages and 16,640 links in a temporary directory
 
 Each workload gets one warm-up per binary and ten measured runs. The order alternates within pairs. Timing includes process startup and JSON output. Fixture setup and result validation happen outside the timed section.
 
-[CI](.github/workflows/quality.yml) builds the pull request base or previous main commit on the same Linux runner. Manual runs compare with v0.1.0. Lint and local links each fail if the median paired time ratio exceeds 1.15 and the candidate is slower in at least nine pairs. Crawl timing is advisory because HTTP pacing and scheduling can dominate. Keep the raw samples in `target/perf.json` or download the `performance` artifact to investigate a change. Recheck a stable release periodically to catch cumulative drift.
+[CI](.github/workflows/linux.yml) builds the pull request base or previous main commit on the same Linux runner. Manual runs compare with v0.1.0. Lint and local links each fail if the median paired time ratio exceeds 1.15 and the candidate is slower in at least nine pairs. Crawl timing is advisory because HTTP pacing and scheduling can dominate. Keep the raw samples in `target/perf.json` or download the `performance` artifact to investigate a change. Recheck a stable release periodically to catch cumulative drift.
 
 ## First audit
 

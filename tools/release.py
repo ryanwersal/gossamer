@@ -166,7 +166,6 @@ def release(current, kind):
         push(".", f"Release Gossamer {version}", *files)
         sha = clean_main(".", REPO)
     wait_for("linux.yml", sha)
-    wait_for("quality.yml", sha)
     if clean_main(".", REPO) != sha:
         sys.exit("Main advanced while waiting for CI.")
     run("jj", "tag", "set", tag, "-r", sha)
@@ -182,6 +181,13 @@ def verify_package(version):
         sys.exit(f"Expected {target} binary")
     if output(binary, "--version") != f"gossamer {version}":
         sys.exit("Version mismatch between the binary and manifest")
+
+
+def verify_install(version):
+    cli = ("mise", "exec", f"github:{REPO}@{version}", "--", "gossamer")
+    if output(*cli, "--version") != f"gossamer {version}":
+        sys.exit(f"Expected mise to install Gossamer {version}")
+    run(*cli, "rules", "--plugin", "aeo")
 
 
 def publish(version):
@@ -238,5 +244,11 @@ def update_tap(version):
 
 if __name__ == "__main__":
     version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
-    commands = {"release": release, "verify": verify_package, "publish": publish, "update-tap": update_tap}
+    commands = {
+        "release": release,
+        "verify": verify_package,
+        "publish": publish,
+        "test-install": verify_install,
+        "update-tap": update_tap,
+    }
     commands[sys.argv[1]](version, *sys.argv[2:])

@@ -61,9 +61,4 @@ jobs:
       - run: mise run publish
         env:
           GH_TOKEN: ${{ github.token }}
-
-  install:
-    needs: publish
-    uses: ./.github/workflows/install.yml
-    with:
-      tag: ${{ github.ref_name }}
+      - run: mise run test:install
