@@ -84,6 +84,51 @@ def set_version(old, new):
     return list(changes)
 
 
+def unassigned_job(jobs):
+    incomplete = [job for job in jobs if job["conclusion"] not in ("success", "skipped")]
+    if len(incomplete) != 1:
+        return None
+    job = incomplete[0]
+    if job["conclusion"] != "cancelled" or job["steps"] != []:
+        return None
+    annotations = json.loads(output(
+        "gh", "api", f"repos/{REPO}/check-runs/{job['databaseId']}/annotations",
+    ))
+    for note in annotations:
+        if note["annotation_level"] == "failure" and note["message"].startswith(
+            "The job was not acquired by Runner of type hosted"
+        ):
+            return job
+    return None
+
+
+def watch(run_id):
+    url = f"https://github.com/{REPO}/actions/runs/{run_id}"
+    while True:
+        run("gh", "run", "watch", run_id, "-R", REPO, "--compact", "--interval", "15")
+        result = json.loads(output(
+            "gh", "run", "view", run_id, "-R", REPO, "--json", "attempt,conclusion,jobs",
+        ))
+        if result["conclusion"] == "success":
+            return
+        attempt = result["attempt"]
+        if result["conclusion"] != "failure" or attempt >= 3:
+            sys.exit(f"Workflow did not pass: {url}")
+        job = unassigned_job(result["jobs"])
+        if not job:
+            sys.exit(f"Workflow failed: {url}")
+        print(f"No runner acquired for {job['name']}. Retrying ({attempt}/2).", flush=True)
+        run("gh", "run", "rerun", "-R", REPO, "--job", str(job["databaseId"]))
+        # GitHub can still report the completed attempt immediately after a rerun.
+        for _ in range(12):
+            time.sleep(5)
+            current = output("gh", "run", "view", run_id, "-R", REPO, "--json", "attempt", "-q", ".attempt")
+            if int(current) > attempt:
+                break
+        else:
+            sys.exit(f"Retry did not start: {url}")
+
+
 def wait_for(workflow, sha):
     for _ in range(30):
         run_id = output(
@@ -91,8 +136,7 @@ def wait_for(workflow, sha):
             "--event", "push", "-L", "1", "--json", "databaseId", "-q", ".[0].databaseId",
         )
         if run_id:
-            run("gh", "run", "watch", run_id, "-R", REPO, "--compact", "--exit-status", "--interval", "15")
-            return
+            return watch(run_id)
         time.sleep(3)
     sys.exit(f"No {workflow} run found for {sha}")
 
@@ -112,6 +156,7 @@ def release(current, kind):
         run("mise", "run", "check")
         push(".", f"Release Gossamer {version}", *files)
         sha = clean_main(".", REPO)
+    wait_for("linux.yml", sha)
     wait_for("quality.yml", sha)
     if clean_main(".", REPO) != sha:
         sys.exit("Main advanced while waiting for CI.")

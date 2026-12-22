@@ -45,7 +45,9 @@ Run `mise run coverage` for a clean LLVM report in `target/llvm-cov/html/index.h
 
 Run `mise run release patch` from a clean JJ working copy directly on `main`. The other bump choices are `minor` and `major`. Authenticate the GitHub CLI and make sure both repositories can push to `origin`. The task uses a dedicated JJ workspace for [the tap](https://github.com/ryanwersal/homebrew-tools) at `../gossamer-tap`. Set `GOSSAMER_TAP` to use a different path. Both workspaces must be current with `main@origin`.
 
-The task updates Cargo and the install examples, pushes the version commit and waits for the quality checks. If the next version is already on main, it uses that commit. The tag triggers native builds, GitHub publication with SHA256SUMS and mise install tests on all four platforms. The local task then pushes the cask with the published macOS checksums. Keep it running until the tap update completes. For custom release notes, commit `docs/releases/<version>.md` before running the task.
+The task updates Cargo and the install examples, pushes the version commit and waits for Linux and Quality to pass. If the next version is already on main, it uses that commit. The tag triggers native builds, GitHub publication with SHA256SUMS and mise install tests on all four platforms. The local task then pushes the cask with the published macOS checksums. Keep it running until the tap update completes. For custom release notes, commit `docs/releases/<version>.md` before running the task.
+
+If a single job never starts and GitHub confirms it could not assign a hosted runner, the release task retries that job up to twice per workflow. Completed jobs stay intact. Failed steps and manual cancellations stop the release.
 
 If an install test fails after publication, rerun the failed jobs in [Actions](https://github.com/ryanwersal/gossamer/actions/workflows/release.yml). Once they pass, run `mise run update-tap` to finish an interrupted tap update. This command only syncs the latest release matching `Cargo.toml`.
 

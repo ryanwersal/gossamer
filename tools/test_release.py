@@ -1,12 +1,68 @@
 import hashlib
+import json
 import os
 import tempfile
 import unittest
 from contextlib import chdir
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import release
+
+UNASSIGNED = {
+    "databaseId": 42, "name": "install (macos-26)", "conclusion": "cancelled", "steps": [],
+}
+NO_RUNNER = json.dumps([{
+    "annotation_level": "failure",
+    "message": "The job was not acquired by Runner of type hosted even after multiple attempts",
+}])
+
+
+def failed(attempt, *jobs):
+    return json.dumps({"attempt": attempt, "conclusion": "failure", "jobs": jobs})
+
+
+class Workflow(unittest.TestCase):
+    @patch("release.time.sleep")
+    @patch("release.output")
+    @patch("release.run")
+    def test_retries_only_unassigned_job_and_waits_for_success(self, run, output, sleep):
+        output.side_effect = [
+            failed(1, {"conclusion": "success"}, UNASSIGNED), NO_RUNNER, "1", "2",
+            failed(2, {"conclusion": "success"}, dict(UNASSIGNED, databaseId=43)), NO_RUNNER, "3",
+            json.dumps({"attempt": 3, "conclusion": "success"}),
+        ]
+        with patch("builtins.print"):
+            release.watch("123")
+        retries = [c for c in run.call_args_list if c.args[2] == "rerun"]
+        self.assertEqual(retries, [
+            call("gh", "run", "rerun", "-R", release.REPO, "--job", job) for job in ("42", "43")
+        ])
+
+    @patch("release.time.sleep")
+    @patch("release.output")
+    @patch("release.run")
+    def test_stale_attempt_cannot_trigger_duplicate_retries(self, run, output, sleep):
+        output.side_effect = [failed(1, UNASSIGNED), NO_RUNNER] + ["1"] * 12
+        with patch("builtins.print"), self.assertRaisesRegex(SystemExit, "Retry did not start"):
+            release.watch("123")
+        self.assertEqual(sum(c.args[2] == "rerun" for c in run.call_args_list), 1)
+
+    @patch("release.output")
+    @patch("release.run")
+    def test_stops_on_failures_manual_cancellation_or_retry_limit(self, run, output):
+        for result in [
+            failed(1, {"conclusion": "failure"}),
+            failed(1, UNASSIGNED, {"conclusion": "failure"}),
+            failed(1, dict(UNASSIGNED, steps=[{"name": "Install"}])),
+            failed(1, UNASSIGNED),
+            json.dumps({"attempt": 1, "conclusion": "cancelled", "jobs": [UNASSIGNED]}),
+            failed(3, UNASSIGNED),
+        ]:
+            with self.subTest(result=result), self.assertRaisesRegex(SystemExit, "actions/runs/123"):
+                output.side_effect = [result, "[]"]
+                release.watch("123")
+        self.assertTrue(all(c.args[2] == "watch" for c in run.call_args_list))
 
 
 class Release(unittest.TestCase):
