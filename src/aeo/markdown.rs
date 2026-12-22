@@ -81,7 +81,7 @@ pub(crate) fn check_alternates(
             }
             let status = response.status;
             let (rule, detail) = match status {
-                301 | 302 | 303 | 307 | 308 => {
+                status if http::is_redirect(status) => {
                     let Some(next) = &response.location else {
                         break;
                     };
@@ -323,7 +323,7 @@ fn check_index(
             continue;
         };
         let rule = match response.status {
-            301 | 302 | 303 | 307 | 308 => "markdown.llms-stale",
+            status if http::is_redirect(status) => "markdown.llms-stale",
             400..=599 => "markdown.llms-broken",
             0 if response.error.is_some() => "markdown.llms-broken",
             _ => continue,

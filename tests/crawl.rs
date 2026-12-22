@@ -115,6 +115,15 @@ async fn image_sizes_use_known_lengths_or_bounded_chunk_counts() {
 }
 
 #[tokio::test]
+async fn cache_validation_is_not_a_redirect_even_with_a_location_header() {
+    let audit = crawl(&["304 Not Modified\r\nLocation: /elsewhere\r\n\r\n"])
+        .await
+        .unwrap();
+    assert!(audit.site.responses[&audit.root].location.is_none());
+    assert!(!audit.findings.iter().any(|f| f.rule == "http.redirect"));
+}
+
+#[tokio::test]
 async fn redirect_to_another_port_stays_outside_the_crawl() {
     let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let location = format!("http://{}/other", other.local_addr().unwrap());

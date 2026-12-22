@@ -127,7 +127,7 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
         && !(policy.plugin_enabled(aeo::NAME) && status == 404 && url.path() == "/llms.txt")
     {
         issues.push(Finding::new(url, "http.error", status))
-    } else if (300..400).contains(&status) {
+    } else if http::is_redirect(status) {
         issues.push(Finding::new(
             url,
             "http.redirect",

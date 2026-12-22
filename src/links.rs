@@ -1,4 +1,7 @@
-use crate::{Finding, Rule, Site, http::retry_after};
+use crate::{
+    Finding, Rule, Site,
+    http::{is_redirect, redirect_target, retry_after},
+};
 use anyhow::{Result, ensure};
 use futures::{StreamExt, stream};
 use percent_encoding::percent_decode_str;
@@ -145,10 +148,6 @@ fn missing(url: &Url, contains: impl FnOnce(&str) -> bool) -> Option<Issue> {
         .map(|id| (MISSING, format!("missing id {id:?}")))
 }
 
-fn redirect(status: u16) -> bool {
-    matches!(status, 301 | 302 | 303 | 307 | 308)
-}
-
 fn host(url: &Url) -> &str {
     url.host_str().unwrap_or_default().trim_end_matches('.')
 }
@@ -229,11 +228,11 @@ async fn validate(
     loop {
         let mut key = current.clone();
         key.set_fragment(None);
-        let mut next = if let Some(response) = site.responses.get(&key) {
+        let next = if let Some(response) = site.responses.get(&key) {
             if response.error.is_some() && !(200..300).contains(&response.status) {
                 return Some((BROKEN, "crawl request failed".into()));
             }
-            if redirect(response.status) {
+            if is_redirect(response.status) {
                 let Some(location) = &response.location else {
                     return Some((BROKEN, "missing redirect location".into()));
                 };
@@ -290,10 +289,7 @@ async fn validate(
         {
             return Some((BLOCKED, "unsafe redirect".into()));
         }
-        if next.fragment().is_none() {
-            next.set_fragment(current.fragment());
-        }
-        current = next;
+        current = redirect_target(&current, next);
     }
 }
 
@@ -543,7 +539,7 @@ impl<'a> Remote<'a> {
             Outcome::Success(ids)
         } else if settings.accept.contains(&status) {
             Outcome::Success(None)
-        } else if redirect(status) {
+        } else if is_redirect(status) {
             match headers
                 .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok())

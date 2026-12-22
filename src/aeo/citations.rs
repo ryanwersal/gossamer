@@ -143,7 +143,7 @@ impl Observation {
                 continue;
             };
             match response.status {
-                301 | 302 | 303 | 307 | 308 => {
+                status if crate::http::is_redirect(status) => {
                     match response
                         .location
                         .as_ref()

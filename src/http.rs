@@ -110,6 +110,18 @@ pub fn safe(url: &Url) -> bool {
         && url.password().is_none()
 }
 
+pub(crate) fn is_redirect(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+pub(crate) fn redirect_target(requested: &Url, mut location: Url) -> Url {
+    // RFC 9110 §10.2.2 distinguishes an absent fragment from an explicit empty one.
+    if location.fragment().is_none() {
+        location.set_fragment(requested.fragment());
+    }
+    location
+}
+
 pub(crate) fn retry_after(value: &str) -> Option<Duration> {
     let value = value.trim();
     if let Ok(seconds) = value.parse() {
@@ -252,7 +264,7 @@ impl Http {
                         .or_insert_with(|| v.to_owned());
                 }
             }
-            if r.status().is_redirection() {
+            if is_redirect(response.status) {
                 response.location = response
                     .headers
                     .get("location")
