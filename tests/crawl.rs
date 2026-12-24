@@ -164,9 +164,25 @@ async fn cache_validation_is_not_a_redirect_even_with_a_location_header() {
 }
 
 #[tokio::test]
+async fn blank_locations_do_not_resolve_to_self() -> anyhow::Result<()> {
+    let mut audit = crawl(&["302 Found\r\nLocation:  \r\nContent-Length: 0\r\n\r\n"]).await?;
+    assert!(audit.site.responses[&audit.root].location.is_none());
+    let (_, _, links, policy) = Config::default().compile(&engine::rules())?;
+    audit.finish(&policy, &links).await?;
+    assert!(
+        audit
+            .findings
+            .iter()
+            .any(|f| f.rule == "redirect.invalid-target")
+    );
+    assert!(!audit.findings.iter().any(|f| f.rule == "redirect.loop"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn redirect_to_another_port_stays_outside_the_crawl() {
     let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let location = format!("http://{}/other", other.local_addr().unwrap());
+    let location = format!("http://{}/other?token=private", other.local_addr().unwrap());
     let reply = format!("302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
     let replies = [reply.as_str()];
     let audit = tokio::select! {
@@ -177,6 +193,12 @@ async fn redirect_to_another_port_stays_outside_the_crawl() {
     let response = &audit.site.responses[&audit.root];
     assert_eq!(response.status, 302);
     assert_eq!(response.location, Some(Url::parse(&location).unwrap()));
+    assert!(
+        !audit
+            .findings
+            .iter()
+            .any(|f| f.evidence.contains("private"))
+    );
 }
 
 #[tokio::test]

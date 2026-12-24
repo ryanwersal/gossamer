@@ -114,6 +114,18 @@ pub(crate) fn is_redirect(status: u16) -> bool {
     matches!(status, 301 | 302 | 303 | 307 | 308)
 }
 
+pub(crate) fn location(response: &Response) -> Option<&Url> {
+    // Earlier captures resolved empty Location headers against the request itself.
+    if response
+        .headers
+        .get("location")
+        .is_some_and(|value| value.trim().is_empty())
+    {
+        return None;
+    }
+    response.location.as_ref().filter(|target| safe(target))
+}
+
 pub(crate) fn redirect_target(requested: &Url, mut location: Url) -> Url {
     // RFC 9110 §10.2.2 distinguishes an absent fragment from an explicit empty one.
     if location.fragment().is_none() {
@@ -250,7 +262,9 @@ impl Http {
                     continue;
                 }
                 if let Ok(v) = v.to_str() {
-                    if k.as_str() == "location" && !url.join(v).is_ok_and(|u| safe(&u)) {
+                    if k.as_str() == "location"
+                        && (v.trim().is_empty() || !url.join(v).is_ok_and(|u| safe(&u)))
+                    {
                         continue;
                     }
                     response

@@ -193,7 +193,7 @@ impl Observation {
             }
 
             let detail =
-                graph::redirect_evidence(source, response.status, graph::location(response));
+                graph::redirect_evidence(source, response.status, http::location(response));
             emit(source, REDIRECT, &detail);
             let Some(target) = destinations.get(&url) else {
                 emit(
@@ -297,6 +297,7 @@ mod tests {
             (410, BROKEN),
             (401, UNVERIFIED),
             (403, UNVERIFIED),
+            (408, UNVERIFIED),
             (429, UNVERIFIED),
             (503, UNVERIFIED),
             (204, UNVERIFIED),

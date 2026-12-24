@@ -220,20 +220,6 @@ pub(crate) fn report_redirect(status: u16, options: &Options) -> bool {
             || !enabled(options, "redirect.internal-link", "permanent_only"))
 }
 
-pub(crate) fn location(response: &Response) -> Option<&Url> {
-    if response
-        .headers
-        .get("location")
-        .is_some_and(|value| value.trim().is_empty())
-    {
-        return None;
-    }
-    response
-        .location
-        .as_ref()
-        .filter(|target| http::safe(target))
-}
-
 pub(crate) fn redirect_destinations(root: &Url, site: &Site) -> BTreeMap<Url, Url> {
     resolve_redirects(root, site, None)
 }
@@ -247,7 +233,7 @@ fn resolve_redirects(root: &Url, site: &Site, findings: Option<&mut Vec<Finding>
             && http::safe(url)
             && url.origin() == origin
             && !site.robots_blocked.contains(url)
-            && let Some(target) = location(response)
+            && let Some(target) = http::location(response)
             && target.origin() == origin
         {
             edges.insert(key(url), key(target));
@@ -347,7 +333,7 @@ pub(crate) fn analyze_site(
     for (url, response) in &responses {
         let listed = sitemap.contains(url);
         if http::is_redirect(response.status) {
-            if let Some(target) = location(response) {
+            if let Some(target) = http::location(response) {
                 if listed {
                     findings.push(Finding::new(url, "sitemap.redirect", target_label(target)));
                 }
@@ -375,7 +361,7 @@ pub(crate) fn analyze_site(
                 findings.push(Finding::new(
                     url,
                     "redirect.internal-link",
-                    redirect_evidence(&link.url, dest.status, location(dest)),
+                    redirect_evidence(&link.url, dest.status, http::location(dest)),
                 ));
             } else if response.status == 200
                 && !page.noindex

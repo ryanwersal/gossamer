@@ -155,14 +155,7 @@ fn analyze(
         issues.push(Finding::new(
             url,
             "http.redirect",
-            format!(
-                "{status} {}",
-                response
-                    .headers
-                    .get("location")
-                    .map(String::as_str)
-                    .unwrap_or("")
-            ),
+            graph::redirect_evidence(url, status, http::location(&response)),
         ))
     }
     // An export is a leaf. Even an HTML fallback must not expand the crawl.

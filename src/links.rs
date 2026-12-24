@@ -261,7 +261,7 @@ async fn validate(
                 return Some((BROKEN, "crawl request failed".into()));
             }
             if is_redirect(response.status) {
-                let Some(location) = &response.location else {
+                let Some(location) = crate::http::location(response) else {
                     return Some((BROKEN, "missing redirect location".into()));
                 };
                 location.clone()
@@ -580,6 +580,7 @@ impl<'a> Remote<'a> {
             match headers
                 .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok())
+                .filter(|s| !s.trim().is_empty())
                 .and_then(|s| url.join(s).ok())
             {
                 Some(next) => Outcome::Redirect(status, next),
@@ -1109,6 +1110,7 @@ mod tests {
         for (location, rule) in [
             ("file:///tmp/x", BLOCKED),
             ("http://user@example.org/", BLOCKED),
+            ("", BROKEN),
             ("/", BROKEN),
         ] {
             let reply = format!("302 Moved\r\nLocation: {location}\r\n\r\n");

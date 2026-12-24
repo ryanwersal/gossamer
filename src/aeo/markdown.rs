@@ -88,7 +88,7 @@ pub(crate) fn check_alternates(
             let status = response.status;
             let (rule, detail) = match status {
                 status if http::is_redirect(status) => {
-                    let Some(next) = &response.location else {
+                    let Some(next) = http::location(response) else {
                         break;
                     };
                     if !http::safe(next) || next.origin() != target.origin() {
