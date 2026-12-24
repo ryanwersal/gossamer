@@ -6,15 +6,15 @@ A concurrent SEO linter and link checker for websites and documentation. Crawl a
 
 ## Install
 
-For [Gossamer Desktop](docs/desktop.md) on macOS 14 or later, get `Gossamer.app.zip` and the matching CLI from [GitHub Releases](https://github.com/ryanwersal/gossamer/releases/latest). The universal app uses an ad-hoc signature and is not notarized.
-
-For the CLI alone, Homebrew installs the version published in the tap. It may lag behind GitHub Releases.
+Install [Gossamer Desktop](docs/desktop.md) on macOS 14 or later with Homebrew. The desktop cask also installs the CLI.
 
 ```sh
-brew install --cask ryanwersal/tools/gossamer
+brew install --cask ryanwersal/tools/gossamer-desktop
 ```
 
-If Homebrew requests trust, review the [cask](https://github.com/ryanwersal/homebrew-tools/blob/main/Casks/gossamer.rb) and run `brew trust --cask ryanwersal/tools/gossamer` before retrying.
+For the CLI alone, run `brew install --cask ryanwersal/tools/gossamer`.
+
+The macOS builds are not notarized. After Homebrew checks the release hashes, each cask removes the quarantine attribute from its own installed artifact. This skips the usual Gatekeeper first-open check for those files. If Homebrew asks for trust, review the [CLI cask](https://github.com/ryanwersal/homebrew-tools/blob/main/Casks/gossamer.rb) and [desktop cask](https://github.com/ryanwersal/homebrew-tools/blob/main/Casks/gossamer-desktop.rb) before trusting the ones you want to install.
 
 For Linux and macOS on ARM64 or x86-64, add this pin to your project's `mise.toml`. The [mise GitHub backend](https://mise.jdx.dev/dev-tools/backends/github.html) selects the release for each host.
 

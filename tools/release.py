@@ -254,6 +254,10 @@ def desktop_cask(version, assets):
 
   app "Gossamer.app"
 
+  postflight_steps do
+    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{{{appdir}}}}/Gossamer.app"], must_succeed: false
+  end
+
   uninstall quit: "io.github.ryanwersal.gossamer"
 end
 '''

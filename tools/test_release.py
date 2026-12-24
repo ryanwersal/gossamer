@@ -164,7 +164,10 @@ class Release(unittest.TestCase):
             {"name": f"gossamer_0.1.1_darwin_{arch}.tar.gz", "digest": "sha256:" + char * 64}
             for arch, char in [("amd64", "a"), ("arm64", "b")]
         ]
+        cli_step = 'run "/usr/bin/xattr", args: ["-d", "com.apple.quarantine", "{{staged_path}}/gossamer"]'
+        text += f"\n  postflight_steps do\n    {cli_step}\n  end\n"
         updated = release.cask_contents(text, "0.1.1", assets)
+        self.assertEqual(updated.count(cli_step), 1)
         self.assertIn('version "0.1.1"', updated)
         self.assertIn('arm: "' + "b" * 64, updated)
         self.assertIn('intel: "' + "a" * 64, updated)
@@ -212,7 +215,9 @@ class Release(unittest.TestCase):
                 'app "Gossamer.app"', 'uninstall quit: "io.github.ryanwersal.gossamer"',
             ]:
                 self.assertIn(line, app)
-            self.assertNotRegex(app, "quarantine|postflight|sudo|zap")
+            self.assertEqual(app.count("postflight_steps do"), 1)
+            self.assertIn('run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Gossamer.app"]', app)
+            self.assertNotRegex(app, "sudo|zap")
             release.update_tap("1.2.3")
             push.assert_called_once_with(
                 release.TAP, "Update Gossamer to 1.2.3", "Casks/gossamer.rb", "Casks/gossamer-desktop.rb",

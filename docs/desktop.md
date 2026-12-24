@@ -6,9 +6,16 @@ Use the macOS app to run an audit, triage findings and share a filtered JSON rep
 
 ## Install or build
 
-On macOS 14 or later, download `Gossamer.app.zip`, `SHA256SUMS` and a CLI archive from the [same GitHub release](https://github.com/ryanwersal/gossamer/releases/latest). Choose `darwin_arm64` for Apple Silicon or `darwin_amd64` for Intel. Check the two archive hashes against `SHA256SUMS`, extract both and move Gossamer.app into Applications. Choose the extracted `gossamer` executable in **Gossamer → Settings**.
+On macOS 14 or later, run `brew install --cask ryanwersal/tools/gossamer-desktop`. Homebrew installs the matching CLI as a dependency. Each cask removes macOS quarantine on its installed artifact after checksum verification, skipping the usual Gatekeeper first-open check. No system-wide settings change.
 
-The release tooling also generates a `gossamer-desktop` cask that depends on the separate `gossamer` CLI cask. Homebrew availability depends on publication to the tap.
+If you installed 0.2.0 before the cask fix, refresh the tap and reinstall both casks to apply the steps.
+
+```sh
+brew update
+brew reinstall --cask ryanwersal/tools/gossamer ryanwersal/tools/gossamer-desktop
+```
+
+For a manual installation that keeps quarantine in place, download `Gossamer.app.zip`, `SHA256SUMS` and a CLI archive from the [same GitHub release](https://github.com/ryanwersal/gossamer/releases/latest). Choose `darwin_arm64` for Apple Silicon or `darwin_amd64` for Intel. Check the two archive hashes against `SHA256SUMS`, extract both and move Gossamer.app into Applications. Choose the extracted `gossamer` executable in **Gossamer → Settings**.
 
 Release builds use an ad-hoc signature. They are not notarized. If macOS blocks a downloaded app, review [Apple’s guidance on opening apps safely](https://support.apple.com/en-us/102445) and verify the release before deciding whether to open it.
 
