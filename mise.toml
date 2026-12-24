@@ -121,3 +121,19 @@ description = "Sync the Homebrew cask to the latest published version"
 depends = ["test:install"]
 tools = { python = "3.14.6", gh = "2.106.0", jj = "0.48.0" }
 run = "python tools/release.py update-tap"
+
+[tasks."test:desktop"]
+description = "Test the macOS report viewer and CLI integration"
+depends = ["build"]
+tools = { python = "3.14.6" }
+run = "python tools/desktop.py test"
+
+[tasks."package:desktop"]
+description = "Build and sign a universal Gossamer.app archive for macOS"
+depends = ["test:desktop"]
+tools = { python = "3.14.6" }
+run = "python tools/desktop.py package"
+
+[tasks."fmt:desktop"]
+description = "Format desktop sources with Xcode’s Swift formatter"
+run = "xcrun swift-format format --in-place --recursive desktop"
