@@ -44,6 +44,48 @@ fn malformed_config_and_reports_are_execution_errors() {
 }
 
 #[test]
+fn visibility_prioritizes_existing_findings_and_preserves_the_gate() -> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let write = |name: &str, content: &str| fs::write(dir.path().join(name), content);
+    write("before.json", "[]")?;
+    write(
+        "after.json",
+        r#"[
+        {"url":"https://example.org/a","rule":"http.error","severity":"error","evidence":"404"},
+        {"url":"https://example.org/b","rule":"title.too-wide","severity":"warn","evidence":"562"}
+    ]"#,
+    )?;
+    write(
+        "metrics.json",
+        r#"[{"source":"bing","period":{"start":"2026-01-01","end":"2026-01-31"},
+        "rows":[{"url":"https://example.org/b","citations":2}]}]"#,
+    )?;
+    let diff = ["diff", "before.json", "after.json"];
+    let format = ["--format", "visibility"];
+    let metrics = ["--visibility", "metrics.json"];
+    run(&dir, &[&diff[..], &format].concat(), 2);
+    run(&dir, &[&diff[..], &metrics].concat(), 2);
+    let args = [&diff[..], &format, &metrics].concat();
+    let report: serde_json::Value = serde_json::from_slice(&run(&dir, &args, 1))?;
+    assert_eq!(report[0]["url"], "https://example.org/b");
+    assert_eq!(report[0]["observations"][0]["citations"], 2);
+    assert_eq!(report[0]["findings"][0]["severity"], "warn");
+    assert_eq!(report[1]["findings"][0]["severity"], "error");
+    assert_eq!(
+        run(
+            &dir,
+            &[&args[..], &["--baseline", "after.json"]].concat(),
+            0
+        )
+        .trim_ascii(),
+        b"[]"
+    );
+    write("metrics.json", "{}")?;
+    run(&dir, &args, 2);
+    Ok(())
+}
+
+#[test]
 fn baseline_and_diff_gate_only_new_local_errors() {
     let dir = tempdir().unwrap();
     let page = dir.path().join("page.md");

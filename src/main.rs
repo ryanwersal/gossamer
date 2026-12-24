@@ -6,7 +6,7 @@ use gossamer::{
     Finding, aeo,
     config::{Config, FailOn},
     engine::{self, Audit},
-    links, local, report,
+    links, local, report, visibility,
 };
 use std::{
     fs,
@@ -22,7 +22,7 @@ use url::Url;
 struct Cli {
     #[arg(long, short, global = true)]
     config: Option<PathBuf>,
-    #[arg(long,global=true,default_value="text",value_parser=["text","html","json","csv","sarif"])]
+    #[arg(long,global=true,default_value="text",value_parser=["text","html","json","csv","sarif","visibility"])]
     format: String,
     #[arg(long, short, global = true)]
     output: Option<PathBuf>,
@@ -34,6 +34,9 @@ struct Cli {
     /// Check recorded answers against this crawl or snapshot.
     #[arg(long, global = true)]
     citations: Option<PathBuf>,
+    /// Join offline search and citation metrics to findings with --format visibility.
+    #[arg(long, global = true, value_name = "FILE")]
+    visibility: Option<PathBuf>,
     /// Restrict diagnostics to answer engine and crawler visibility checks.
     #[arg(long, global = true)]
     aeo: bool,
@@ -117,7 +120,13 @@ fn protect_inputs(output: &Path, inputs: &[PathBuf]) -> Result<()> {
 
 impl Cli {
     fn validate_outputs(&self, mut inputs: Vec<PathBuf>) -> Result<()> {
-        inputs.extend(self.baseline.iter().chain(&self.citations).cloned());
+        inputs.extend(
+            self.baseline
+                .iter()
+                .chain(&self.citations)
+                .chain(&self.visibility)
+                .cloned(),
+        );
         match &self.command {
             Command::Lint { snapshot } => inputs.push(snapshot.clone()),
             Command::Diff { before, after } => inputs.extend([before.clone(), after.clone()]),
@@ -175,6 +184,21 @@ async fn main() -> ExitCode {
 async fn run() -> Result<bool> {
     let start = Instant::now();
     let cli = Cli::parse();
+    ensure!(
+        cli.visibility.is_some() == (cli.format == "visibility"),
+        "use --visibility FILE and --format visibility together"
+    );
+    ensure!(
+        cli.visibility.is_none()
+            || matches!(
+                cli.command,
+                Command::Crawl { .. }
+                    | Command::Lint { .. }
+                    | Command::Diff { .. }
+                    | Command::Check { .. }
+            ),
+        "--visibility requires crawl, lint, check or diff"
+    );
     let path = cli.config.as_deref().unwrap_or(Path::new("gossamer.toml"));
     if matches!(cli.command, Command::Init) {
         use std::io::Write;
@@ -193,6 +217,16 @@ async fn run() -> Result<bool> {
         (Config::default(), Vec::new())
     };
     cli.validate_outputs(sources)?;
+    let metrics = cli
+        .visibility
+        .as_ref()
+        .map(|file| {
+            let input =
+                fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+            visibility::parse(&input)
+                .with_context(|| format!("invalid visibility data in {}", file.display()))
+        })
+        .transpose()?;
     let fail_on = cli.fail_on.unwrap_or(config.fail_on);
     let (mut crawl, auth, mut probes, policy) = config.compile(&rules)?;
     ensure!(
@@ -360,7 +394,10 @@ async fn run() -> Result<bool> {
     if let Some(path) = cli.baseline {
         findings = report::diff(&read(&path)?, &findings)
     }
-    let output = report::format(&findings, &rules, &cli.format)?;
+    let output = match metrics {
+        Some(metrics) => metrics.report(&findings)?,
+        None => report::format(&findings, &rules, &cli.format)?,
+    };
     if let Some(path) = cli.output {
         fs::write(path, output)?
     } else {

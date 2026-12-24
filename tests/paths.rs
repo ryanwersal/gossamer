@@ -42,6 +42,12 @@ fn protects_both_diff_inputs_and_baseline() {
     protect(&dir, &diff, "after.json");
     let args = [&diff[..], &["--baseline", "baseline.json"]].concat();
     protect(&dir, &args, "baseline.json");
+    let args = [
+        &diff[..],
+        &["--format", "visibility", "--visibility", "baseline.json"],
+    ]
+    .concat();
+    protect(&dir, &args, "baseline.json");
 }
 
 #[test]

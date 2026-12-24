@@ -87,3 +87,4 @@ pub mod render;
 pub mod report;
 pub mod snapshot;
 pub mod snippet;
+pub mod visibility;
