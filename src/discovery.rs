@@ -229,16 +229,20 @@ struct Lastmod(BTreeMap<Url, Option<String>>);
 
 impl Lastmod {
     fn record(&mut self, url: &Url, values: Vec<String>) {
-        for date in values {
-            // A conflict stays ambiguous even if another map repeats an earlier date.
-            if let Some(previous) = self.0.get_mut(url) {
-                if previous.as_ref() != Some(&date) {
-                    *previous = None;
+        let mut values = values.into_iter();
+        let Some(first) = values.next() else { return };
+        let mut url = url.clone();
+        url.set_fragment(None);
+        // A conflict stays ambiguous even if another map repeats an earlier date.
+        let date = values.all(|value| value == first).then_some(first);
+        self.0
+            .entry(url)
+            .and_modify(|prev| {
+                if *prev != date {
+                    *prev = None;
                 }
-            } else {
-                self.0.insert(url.clone(), Some(date));
-            }
-        }
+            })
+            .or_insert(date);
     }
 
     fn finish(self) -> BTreeMap<Url, String> {
@@ -417,7 +421,7 @@ mod tests {
         )?;
         let a = "<urlset><url><loc>https://example.org/a</loc><lastmod>2025-01-01</lastmod></url>
             <url><loc>https://example.org/b?q=1</loc><lastmod>2025-03-03</lastmod></url></urlset>";
-        let b = "<urlset><url><loc>https://preview.test/a</loc><lastmod>2025-02-02</lastmod></url>
+        let b = "<urlset><url><loc>https://preview.test/a#section</loc><lastmod>2025-02-02</lastmod></url>
             <url><loc>https://preview.test/b?q=1</loc><lastmod>2025-03-03</lastmod></url></urlset>";
         for maps in [[a, b, a], [b, a, b]] {
             let mut dates = Lastmod::default();
