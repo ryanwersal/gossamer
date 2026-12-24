@@ -420,3 +420,98 @@ severity = "warn"
     assert!(!aeo.is_empty() && aeo.iter().all(|r| r["plugin"] == "aeo"));
     Ok(())
 }
+
+#[tokio::test]
+async fn progress_precedes_completion_and_respects_the_report_policy() -> anyhow::Result<()> {
+    use std::{process::Stdio, time::Duration};
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+        process::Command,
+    };
+
+    let dir = tempdir()?;
+    run(&dir, &["crawl", "--progress"], 2);
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let root = format!("http://{}/", server.local_addr()?);
+    fs::write(
+        dir.path().join("gossamer.toml"),
+        r#"
+        [rules]
+        preset = "none"
+        "title.missing" = "info"
+        "links.missing-fragment" = "warn"
+        [[overrides]]
+        paths = ["/"]
+        rules = { "title.missing" = "error" }
+    "#,
+    )?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_gossamer"))
+        .current_dir(dir.path())
+        .args([
+            "crawl",
+            &root,
+            "--progress",
+            "--format",
+            "json",
+            "-o",
+            "report.json",
+        ])
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stream = BufReader::new(child.stdout.take().unwrap()).lines();
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let serve = async {
+        let mut gate = Some(gate);
+        loop {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut request).await.unwrap(), 0);
+            }
+            let body = match request.split_whitespace().nth(1).unwrap() {
+                "/robots.txt" => "",
+                "/sitemap.xml" => "<urlset></urlset>",
+                "/" => r##"<a href="/next#absent">Check next</a>"##,
+                "/next" => {
+                    gate.take().unwrap().await.unwrap();
+                    "<title>Next</title>"
+                }
+                path => panic!("unexpected request {path}"),
+            };
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n{body}").as_bytes()).await.unwrap();
+        }
+    };
+    let observe = async {
+        let mut release = Some(release);
+        let mut live = vec![];
+        while let Some(line) = stream.next_line().await.unwrap() {
+            let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let delta: Vec<Finding> = serde_json::from_value(event["findings"].clone()).unwrap();
+            if event["phase"] == "crawl" && event["completed"] == 1 {
+                assert_eq!(event["pending"], 1);
+                assert_eq!(delta.len(), 1);
+                assert_eq!(delta[0].rule, "title.missing");
+                assert_eq!(delta[0].severity, "error");
+                release.take().unwrap().send(()).unwrap();
+            }
+            live.extend(delta);
+        }
+        assert!(release.is_none());
+        live.sort();
+        live
+    };
+    let live = tokio::select! {
+        rows = observe => rows,
+        _ = serve => unreachable!(),
+        _ = tokio::time::sleep(Duration::from_secs(10)) => panic!("progress did not unblock crawl"),
+    };
+    assert_eq!(child.wait().await?.code(), Some(1));
+    let saved: Vec<Finding> = serde_json::from_slice(&fs::read(dir.path().join("report.json"))?)?;
+    assert_eq!(live, saved);
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0].rule, "links.missing-fragment");
+    Ok(())
+}

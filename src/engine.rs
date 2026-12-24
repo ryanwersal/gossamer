@@ -509,6 +509,17 @@ impl Audit {
         links: &links::Config,
         citations: Option<&str>,
     ) -> Result<()> {
+        self.finish_with_progress(policy, links, citations, None)
+            .await
+    }
+
+    pub async fn finish_with_progress(
+        &mut self,
+        policy: &Policy,
+        links: &links::Config,
+        citations: Option<&str>,
+        progress: Option<&mut Observer<'_>>,
+    ) -> Result<()> {
         let complete = discovery::sitemaps_complete(&self.findings);
         let (graph, destinations) =
             graph::analyze_site(&self.root, &self.site, &policy.options, complete);
@@ -532,20 +543,22 @@ impl Audit {
         }
         let sources = std::mem::take(&mut self.sources);
         checks::asset_sources(&mut self.findings, &sources);
-        let checked = if self.replay {
+        if self.replay {
             let mut offline = links.clone();
             offline.external = false;
-            links::check(sources, &self.site, &offline).await?
+            self.findings
+                .extend(links::check(sources, &self.site, &offline).await?);
         } else {
             links::check_targets(
                 sources,
                 &self.site,
                 links,
                 Some((&self.root, &policy.options)),
+                &mut self.findings,
+                progress,
             )
-            .await?
-        };
-        self.findings.extend(checked);
+            .await?;
+        }
         policy.apply(&mut self.findings)
     }
 }
@@ -674,12 +687,36 @@ impl Worker<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    Discovery,
+    Crawl,
+    Analysis,
+    Links,
+}
+
+/// Provisional counts and the append-only, pre-policy findings so far.
+/// Counts refer to distinct link targets during Links and URLs otherwise.
+pub type Observer<'a> = dyn FnMut(Phase, usize, usize, &[Finding]) -> Result<()> + Send + 'a;
+
 pub async fn crawl(
+    root: Url,
+    c: &Crawl,
+    auth: &Auth,
+    policy: Arc<Policy>,
+    snapshot: Option<&Path>,
+) -> Result<Audit> {
+    crawl_with_progress(root, c, auth, policy, snapshot, None).await
+}
+
+pub async fn crawl_with_progress(
     mut root: Url,
     c: &Crawl,
     auth: &Auth,
     policy: Arc<Policy>,
     snapshot: Option<&Path>,
+    mut progress: Option<&mut Observer<'_>>,
 ) -> Result<Audit> {
     root.set_fragment(None);
     let http = Http::new(&root, c, auth, policy.plugin_enabled(aeo::NAME))?;
@@ -691,6 +728,9 @@ pub async fn crawl(
         "invalid render mode or concurrency"
     );
     let mut findings = vec![];
+    if let Some(update) = &mut progress {
+        update(Phase::Discovery, 0, 0, &[])?;
+    }
     let sitemap = scope.discover(&http, c, &mut findings).await?;
     let db = snapshot
         .map(|p| Snapshot::create(p, &root, &sitemap, &findings))
@@ -765,6 +805,11 @@ pub async fn crawl(
             admitted += 1;
             inflight.push_back(worker.fetch(url, alternate));
         }
+        if let Some(update) = &mut progress {
+            let completed = audit.site.responses.len();
+            let pending = (todo.len() + admitted - completed).min(c.max_urls - completed);
+            update(Phase::Crawl, completed, pending, &audit.findings)?;
+        }
         let Document {
             url,
             file,
@@ -810,7 +855,7 @@ pub async fn crawl(
         if !capped {
             todo.extend(urls.into_iter().filter(|u| queued.insert(u.clone())));
         }
-        if audit.site.responses.len().is_multiple_of(500) {
+        if progress.is_none() && audit.site.responses.len().is_multiple_of(500) {
             eprintln!("{} URLs checked", audit.site.responses.len());
         }
     }
@@ -821,6 +866,9 @@ pub async fn crawl(
     if let Some(db) = db {
         db.save_discovery(&scope.lastmod, c)?;
         db.finish(c.production_origin.as_ref(), &scope.robots, &audit.findings)?
+    }
+    if let Some(update) = progress {
+        update(Phase::Analysis, admitted, 0, &audit.findings)?;
     }
     audit.finish_capture(&scope, &policy)?;
     Ok(audit)

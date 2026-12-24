@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use gossamer::{
     Finding, aeo,
     config::{Config, FailOn},
-    engine::{self, Audit},
+    engine::{self, Audit, Observer, Phase},
     guidance, links, local, report, visibility,
 };
 use std::{
@@ -53,6 +53,9 @@ enum Command {
         snapshot: Option<PathBuf>,
         #[arg(long)]
         external: bool,
+        /// Stream provisional progress and findings as JSON lines on stdout. Requires --output.
+        #[arg(long, requires = "output")]
+        progress: bool,
     },
     /// Rerun checks against a saved snapshot without network access.
     Lint { snapshot: PathBuf },
@@ -167,6 +170,53 @@ fn read(path: &Path) -> Result<Vec<Finding>> {
         );
     }
     Ok(findings)
+}
+
+fn progress_stream(
+    policy: &gossamer::config::Policy,
+    select: impl Fn(&mut Vec<Finding>),
+) -> impl FnMut(Phase, usize, usize, &[Finding]) -> Result<()> {
+    use std::io::{self, Write};
+
+    #[derive(serde::Serialize)]
+    struct Update {
+        phase: Phase,
+        completed: usize,
+        pending: usize,
+        seconds: f64,
+        findings: Vec<Finding>,
+    }
+
+    let mut phase = None;
+    let mut start = Instant::now();
+    let mut last = start;
+    let mut cursor = 0;
+    move |next, completed, pending, findings| {
+        let now = Instant::now();
+        if phase != Some(next) {
+            phase = Some(next);
+            start = now;
+        } else if completed != 1 && pending != 0 && now.duration_since(last).as_millis() < 500 {
+            return Ok(());
+        }
+        last = now;
+        let mut delta = findings[cursor..].to_vec();
+        cursor = findings.len();
+        policy.apply(&mut delta)?;
+        select(&mut delta);
+        let line = serde_json::to_vec(&Update {
+            phase: next,
+            completed,
+            pending,
+            seconds: now.duration_since(start).as_secs_f64(),
+            findings: delta,
+        })?;
+        let mut out = io::stdout().lock();
+        out.write_all(&line)?;
+        out.write_all(b"\n")?;
+        out.flush()?;
+        Ok(())
+    }
 }
 
 #[tokio::main]
@@ -323,6 +373,28 @@ async fn run() -> Result<bool> {
         }
         _ => {}
     }
+    let baseline = cli.baseline.as_deref().map(read).transpose()?;
+    let aeo_ids = cli.aeo.then(|| {
+        rules
+            .iter()
+            .filter(|r| r.plugin == Some(aeo::NAME))
+            .map(|r| r.id)
+            .collect::<std::collections::HashSet<_>>()
+    });
+    let select = |findings: &mut Vec<Finding>| {
+        if let Some(ids) = &aeo_ids {
+            findings.retain(|f| {
+                ids.contains(f.rule.as_str())
+                    || matches!(
+                        f.rule.split_once('.'),
+                        Some(("render" | "robots" | "crawl" | "http", _))
+                    )
+            });
+        }
+        if let Some(before) = &baseline {
+            *findings = report::diff(before, findings);
+        }
+    };
     let policy = Arc::new(policy);
     let mut findings = match cli.command {
         Command::Diff { before, after } => report::diff(&read(&before)?, &read(&after)?),
@@ -362,12 +434,18 @@ async fn run() -> Result<bool> {
         }
         command => {
             let observations = cli.citations.map(fs::read_to_string).transpose()?;
+            let mut stream = progress_stream(&policy, &select);
+            let mut observer: Option<&mut Observer<'_>> = match command {
+                Command::Crawl { progress: true, .. } => Some(&mut stream),
+                _ => None,
+            };
             let mut audit = match command {
                 Command::Lint { snapshot } => Audit::replay(&snapshot, &crawl, &policy)?,
                 Command::Crawl {
                     url,
                     snapshot,
                     external,
+                    ..
                 } => {
                     let target = url
                         .or_else(|| crawl.url.clone())
@@ -382,9 +460,15 @@ async fn run() -> Result<bool> {
                         );
                     }
                     probes.external |= external;
-                    let audit =
-                        engine::crawl(target, &crawl, &auth, policy.clone(), snapshot.as_deref())
-                            .await?;
+                    let audit = engine::crawl_with_progress(
+                        target,
+                        &crawl,
+                        &auth,
+                        policy.clone(),
+                        snapshot.as_deref(),
+                        observer.as_deref_mut(),
+                    )
+                    .await?;
                     // A case-insensitive filesystem may alias two previously absent names.
                     if let (Some(output), Some(db)) = (&cli.output, snapshot) {
                         protect_inputs(output, &[db])?;
@@ -394,7 +478,7 @@ async fn run() -> Result<bool> {
                 _ => unreachable!(),
             };
             audit
-                .finish_with_citations(&policy, &probes, observations.as_deref())
+                .finish_with_progress(&policy, &probes, observations.as_deref(), observer)
                 .await?;
             eprintln!(
                 "{} URLs, {} rendered, {:.2}s",
@@ -405,23 +489,7 @@ async fn run() -> Result<bool> {
             audit.findings
         }
     };
-    if cli.aeo {
-        let ids: std::collections::HashSet<_> = rules
-            .iter()
-            .filter(|r| r.plugin == Some(aeo::NAME))
-            .map(|r| r.id)
-            .collect();
-        findings.retain(|f| {
-            ids.contains(f.rule.as_str())
-                || matches!(
-                    f.rule.split_once('.'),
-                    Some(("render" | "robots" | "crawl" | "http", _))
-                )
-        });
-    }
-    if let Some(path) = cli.baseline {
-        findings = report::diff(&read(&path)?, &findings)
-    }
+    select(&mut findings);
     let output = match metrics {
         Some(metrics) => metrics.report(&findings)?,
         None => report::format(&findings, &rules, &cli.format)?,

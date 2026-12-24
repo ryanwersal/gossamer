@@ -28,6 +28,24 @@ The CLI also supports [visibility reports](visibility.md) for `crawl`, `lint`,
 This view needs a separate metrics file and uses `visibility::parse` and
 `Visibility::report`. Keep ordinary JSON as the input to `diff` and `--baseline`.
 
+## Watch a crawl
+
+Run `gossamer crawl https://example.org --progress --format json -o report.json`.
+The CLI flushes one JSON object per line to stdout. Treat the stream as private
+audit data. The final report goes to the required output file in the requested format.
+
+Each update includes `phase`, `seconds` since that phase started, `completed`,
+`pending` and an array of newly reported `findings`. Discovery reads robots and
+sitemaps. Crawl counts checked URLs and pending candidates, including in-flight
+work within the crawl budget. New discoveries and scope exclusions can change
+that estimate. Analysis runs sitewide checks. Links counts distinct link targets,
+including destinations checked from the capture.
+
+The stream applies policy, path overrides, `--aeo` and `--baseline`. Results
+are provisional. Sitewide checks can add context, such as the referring page
+for a heavy asset, and the final report deduplicates across batches. Use the
+completed report for exports and CI. An interrupted stream can be incomplete.
+
 ## Exploring an HTML report
 
 Run `gossamer lint site.db --format html -o report.html` and open the file

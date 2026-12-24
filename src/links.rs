@@ -1,5 +1,7 @@
 use crate::{
-    Finding, Options, Rule, Site, graph,
+    Finding, Options, Rule, Site,
+    engine::{Observer, Phase},
+    graph,
     http::{is_redirect, redirect_target, retry_after},
 };
 use anyhow::{Result, ensure};
@@ -170,7 +172,7 @@ pub async fn check(
     site: &Site,
     config: &Config,
 ) -> Result<Vec<Finding>> {
-    check_targets(sources, site, config, None).await
+    check_sorted(sources, site, config, None).await
 }
 
 /// Use only recorded responses for the crawl origin, including after redirects.
@@ -180,7 +182,19 @@ pub async fn check_crawl(
     config: &Config,
     root: &Url,
 ) -> Result<Vec<Finding>> {
-    check_targets(sources, site, config, Some((root, &Options::new()))).await
+    check_sorted(sources, site, config, Some((root, &Options::new()))).await
+}
+
+async fn check_sorted(
+    sources: Vec<(String, Url)>,
+    site: &Site,
+    config: &Config,
+    crawl: Option<(&Url, &Options)>,
+) -> Result<Vec<Finding>> {
+    let mut findings = Vec::new();
+    check_targets(sources, site, config, crawl, &mut findings, None).await?;
+    findings.sort_unstable();
+    Ok(findings)
 }
 
 pub(crate) async fn check_targets(
@@ -188,7 +202,9 @@ pub(crate) async fn check_targets(
     site: &Site,
     config: &Config,
     crawl: Option<(&Url, &Options)>,
-) -> Result<Vec<Finding>> {
+    findings: &mut Vec<Finding>,
+    mut progress: Option<&mut Observer<'_>>,
+) -> Result<()> {
     let probe = config.external || (crawl.is_some() && !config.first_party_domains.is_empty());
     let remote = probe
         .then(|| Remote::new(config, &sources, crawl.map(|(root, _)| root.origin())))
@@ -197,7 +213,11 @@ pub(crate) async fn check_targets(
     for (source, target) in sources {
         targets.entry(target).or_default().insert(source);
     }
-    let mut findings = Vec::new();
+    let total = targets.len();
+    let mut completed = 0;
+    if let Some(update) = &mut progress {
+        update(Phase::Links, 0, total, findings)?;
+    }
     let mut checks = stream::iter(targets)
         .map(|(target, sources)| {
             let remote = remote.as_ref();
@@ -239,9 +259,12 @@ pub(crate) async fn check_targets(
                     .map(|s| Finding::new(s, rule, &evidence)),
             );
         }
+        if let Some(update) = &mut progress {
+            completed += 1;
+            update(Phase::Links, completed, total - completed, findings)?;
+        }
     }
-    findings.sort_unstable();
-    Ok(findings)
+    Ok(())
 }
 
 async fn validate(
