@@ -5,7 +5,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use quick_xml::{Reader, events::Event};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use url::Url;
 
 pub const RULES: &[Rule] = &[
@@ -50,6 +50,7 @@ pub struct Scope {
     include: GlobSet,
     exclude: GlobSet,
     pub robots: String,
+    pub lastmod: BTreeMap<Url, String>,
     respect_robots: bool,
     agent: String,
 }
@@ -62,6 +63,7 @@ impl Scope {
             include: patterns(&c.include)?,
             exclude: patterns(&c.exclude)?,
             robots: String::new(),
+            lastmod: BTreeMap::new(),
             respect_robots: c.robots,
             agent: c
                 .user_agent
@@ -107,6 +109,7 @@ impl Scope {
         c: &Crawl,
         issues: &mut Vec<Finding>,
     ) -> Result<BTreeSet<Url>> {
+        let mut dates = Lastmod::default();
         let robots = self.root.join("/robots.txt")?;
         let file = http.fetch(&robots, true).await;
         let status = file.response.status;
@@ -182,7 +185,7 @@ impl Scope {
             }
             match locations(&file.body) {
                 Ok((index, urls)) => {
-                    for url in urls {
+                    for Location { url, dates: values } in urls {
                         if !safe(&url) {
                             issues.push(Finding::new(
                                 &map,
@@ -199,6 +202,7 @@ impl Scope {
                         if index {
                             maps.push_back(u)
                         } else {
+                            dates.record(&u, values);
                             pages.insert(u);
                         }
                     }
@@ -206,6 +210,7 @@ impl Scope {
                 Err(e) => issues.push(Finding::new(&map, "sitemap.invalid", e)),
             }
         }
+        self.lastmod = dates.finish();
         Ok(pages)
     }
 }
@@ -219,8 +224,39 @@ pub(crate) fn sitemaps_complete(findings: &[Finding]) -> bool {
     })
 }
 
-fn read_location(reader: &mut Reader<&[u8]>) -> Result<Url> {
+#[derive(Default)]
+struct Lastmod(BTreeMap<Url, Option<String>>);
+
+impl Lastmod {
+    fn record(&mut self, url: &Url, values: Vec<String>) {
+        for date in values {
+            // A conflict stays ambiguous even if another map repeats an earlier date.
+            if let Some(previous) = self.0.get_mut(url) {
+                if previous.as_ref() != Some(&date) {
+                    *previous = None;
+                }
+            } else {
+                self.0.insert(url.clone(), Some(date));
+            }
+        }
+    }
+
+    fn finish(self) -> BTreeMap<Url, String> {
+        self.0
+            .into_iter()
+            .filter_map(|(url, date)| Some((url, date?)))
+            .collect()
+    }
+}
+
+struct Location {
+    url: Url,
+    dates: Vec<String>,
+}
+
+fn read_value(reader: &mut Reader<&[u8]>) -> Result<String> {
     let mut value = String::new();
+    let mut nested = false;
     loop {
         match reader.read_event()? {
             Event::Text(text) => value.push_str(text.as_ref()),
@@ -236,34 +272,69 @@ fn read_location(reader: &mut Reader<&[u8]>) -> Result<Url> {
                 }
             }
             Event::Comment(_) | Event::PI(_) => {}
-            Event::End(_) => return Ok(Url::parse(value.trim())?),
+            Event::Start(e) => {
+                nested = true;
+                reader.read_to_end(e.name())?;
+            }
+            Event::End(_) => return Ok(if nested { String::new() } else { value }),
             _ => anyhow::bail!("invalid or incomplete sitemap location"),
         }
     }
 }
 
-fn locations(xml: &str) -> Result<(bool, Vec<Url>)> {
+fn locations(xml: &str) -> Result<(bool, Vec<Location>)> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().expand_empty_elements = true;
-    let mut index = false;
+    let mut entry_name = None;
     let mut depth = 0usize;
     let mut urls = vec![];
+    let mut start = None;
+    let mut dates = Vec::new();
     loop {
         match reader.read_event()? {
-            Event::Start(e) if depth == 2 && e.name().as_ref() == "loc" => {
-                urls.push(read_location(&mut reader)?);
+            Event::Start(e) if depth == 2 && start.is_some() && e.name().as_ref() == "loc" => {
+                let url = Url::parse(read_value(&mut reader)?.trim())?;
+                urls.push(Location {
+                    url,
+                    dates: Vec::new(),
+                });
+            }
+            Event::Start(e)
+                if depth == 2
+                    && start.is_some()
+                    && entry_name == Some("url")
+                    && e.name().as_ref() == "lastmod" =>
+            {
+                let value = read_value(&mut reader)?;
+                if !value.trim().is_empty() {
+                    dates.push(value.trim().to_owned());
+                }
             }
             Event::Start(e) => {
                 if depth == 0 {
-                    index = e.local_name().as_ref() == "sitemapindex";
-                    ensure!(
-                        index || e.local_name().as_ref() == "urlset",
-                        "unexpected sitemap root"
-                    );
+                    ensure!(entry_name.is_none(), "multiple sitemap roots");
+                    entry_name = Some(match e.local_name().as_ref() {
+                        "sitemapindex" => "sitemap",
+                        "urlset" => "url",
+                        _ => anyhow::bail!("unexpected sitemap root"),
+                    });
+                } else if depth == 1 && Some(e.name().as_ref()) == entry_name {
+                    start = Some(urls.len());
                 }
                 depth += 1;
             }
-            Event::End(_) => depth = depth.saturating_sub(1),
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                if depth == 1
+                    && let Some(first) = start.take()
+                {
+                    if let [entry] = &mut urls[first..] {
+                        entry.dates = std::mem::take(&mut dates);
+                    } else {
+                        dates.clear();
+                    }
+                }
+            }
             Event::Eof => break,
             _ => {}
         }
@@ -272,7 +343,7 @@ fn locations(xml: &str) -> Result<(bool, Vec<Url>)> {
         depth == 0 && !urls.is_empty(),
         "empty or incomplete sitemap"
     );
-    Ok((index, urls))
+    Ok((entry_name == Some("sitemap"), urls))
 }
 
 #[cfg(test)]
@@ -283,7 +354,7 @@ mod tests {
         let (index,urls)=locations("<urlset><url><loc>https://a.test/?x=1&amp;y=2</loc><image:image><image:loc>https://b.test/</image:loc></image:image></url></urlset>").unwrap();
         assert!(!index);
         assert_eq!(urls.len(), 1);
-        assert_eq!(urls[0].query(), Some("x=1&y=2"));
+        assert_eq!(urls[0].url.query(), Some("x=1&y=2"));
     }
     #[test]
     fn sitemap_locations_decode_entities_only_outside_cdata() {
@@ -296,7 +367,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            urls.iter().map(Url::as_str).collect::<Vec<_>>(),
+            urls.iter()
+                .map(|entry| entry.url.as_str())
+                .collect::<Vec<_>>(),
             [
                 "https://a.test/a?x=1&y=2",
                 "https://a.test/b?x=1&y=2",
@@ -306,7 +379,67 @@ mod tests {
     }
 
     #[test]
+    fn only_direct_dates_belong_to_a_single_page() -> Result<()> {
+        let (_, urls) = locations(
+            r#"<urlset xmlns:image="urn:images">
+            <url><lastmod> <![CDATA[2025-02-03T15:04:00-08:00]]> </lastmod>
+                <loc>https://example.org/a</loc><image:lastmod>2021-01-01</image:lastmod>
+                <image:image><lastmod>2022-02-02</lastmod></image:image></url>
+            <url><lastmod>2023-03-03</lastmod></url>
+            <url><loc>https://example.org/b</loc><lastmod> </lastmod>
+                <lastmod><other>2024-04-04</other></lastmod></url>
+            <url><loc>https://example.org/c</loc><lastmod>2025-05-0&#53;</lastmod></url>
+            <url><loc>https://example.org/d</loc><loc>https://example.org/e</loc>
+                <lastmod>2026-06-06</lastmod></url>
+        </urlset>"#,
+        )?;
+        assert_eq!(urls.len(), 5);
+        assert_eq!(urls[0].dates, ["2025-02-03T15:04:00-08:00"]);
+        assert!(urls[1].dates.is_empty());
+        assert_eq!(urls[2].dates, ["2025-05-05"]);
+        assert!(urls[3].dates.is_empty() && urls[4].dates.is_empty());
+        let (index, maps) = locations(
+            "<sitemapindex><sitemap><loc>https://example.org/map.xml</loc><lastmod>2025-01-01</lastmod></sitemap></sitemapindex>",
+        )?;
+        assert!(index && maps[0].dates.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn mapped_date_conflicts_are_order_independent() -> Result<()> {
+        let root = Url::parse("https://preview.test/")?;
+        let scope = Scope::new(
+            &root,
+            &Crawl {
+                production_origin: Some(Url::parse("https://example.org/")?),
+                ..Default::default()
+            },
+        )?;
+        let a = "<urlset><url><loc>https://example.org/a</loc><lastmod>2025-01-01</lastmod></url>
+            <url><loc>https://example.org/b?q=1</loc><lastmod>2025-03-03</lastmod></url></urlset>";
+        let b = "<urlset><url><loc>https://preview.test/a</loc><lastmod>2025-02-02</lastmod></url>
+            <url><loc>https://preview.test/b?q=1</loc><lastmod>2025-03-03</lastmod></url></urlset>";
+        for maps in [[a, b, a], [b, a, b]] {
+            let mut dates = Lastmod::default();
+            for map in maps {
+                for entry in locations(map)?.1 {
+                    dates.record(&scope.map(&entry.url), entry.dates);
+                }
+            }
+            assert_eq!(
+                dates.finish(),
+                BTreeMap::from([(root.join("b?q=1")?, "2025-03-03".to_owned())])
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn malformed_sitemap_locations_fail_discovery() {
+        assert!(
+            locations("<urlset><url><loc>https://example.org/</loc></url></urlset><sitemapindex/>")
+                .is_err()
+        );
         assert!(
             locations("<urlset><url><loc>https://a.test/</loc></url><url><loc/></url></urlset>")
                 .is_err()
