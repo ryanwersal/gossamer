@@ -6,13 +6,9 @@ A concurrent SEO linter and link checker for websites and documentation. Crawl a
 
 ## Install
 
-On Apple Silicon or Intel, install [Gossamer Desktop](docs/desktop.md) for macOS 14 or later. Its cask also installs the CLI. The app uses an ad-hoc signature and is not notarized.
+For [Gossamer Desktop](docs/desktop.md) on macOS 14 or later, get `Gossamer.app.zip` and the matching CLI from [GitHub Releases](https://github.com/ryanwersal/gossamer/releases/latest). The universal app uses an ad-hoc signature and is not notarized.
 
-```sh
-brew install --cask ryanwersal/tools/gossamer-desktop
-```
-
-For the CLI alone, use the separate cask.
+For the CLI alone, Homebrew installs the version published in the tap. It may lag behind GitHub Releases.
 
 ```sh
 brew install --cask ryanwersal/tools/gossamer
@@ -24,7 +20,7 @@ For Linux and macOS on ARM64 or x86-64, add this pin to your project's `mise.tom
 
 ```toml
 [tools]
-"github:ryanwersal/gossamer" = "0.1.7"
+"github:ryanwersal/gossamer" = "0.2.0"
 
 [tasks.links]
 run = "gossamer check --offline README.md docs"
@@ -37,7 +33,7 @@ mise lock --platform linux-arm64,linux-x64,macos-arm64,macos-x64 github:ryanwers
 mise install --locked
 ```
 
-To try a single command, run `mise exec github:ryanwersal/gossamer@0.1.7 -- gossamer --version`.
+To try a single command, run `mise exec github:ryanwersal/gossamer@0.2.0 -- gossamer --version`.
 
 [Releases](https://github.com/ryanwersal/gossamer/releases) include checksums. Linux binaries use system OpenSSL and are built and tested on Ubuntu 24.04.
 

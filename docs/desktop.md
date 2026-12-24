@@ -6,11 +6,9 @@ Use the macOS app to run an audit, triage findings and share a filtered JSON rep
 
 ## Install or build
 
-On macOS 14 or later, the desktop cask installs the CLI as a dependency. Keep both current so the app can read the CLI's rule catalog.
+On macOS 14 or later, download `Gossamer.app.zip`, `SHA256SUMS` and a CLI archive from the [same GitHub release](https://github.com/ryanwersal/gossamer/releases/latest). Choose `darwin_arm64` for Apple Silicon or `darwin_amd64` for Intel. Check the two archive hashes against `SHA256SUMS`, extract both and move Gossamer.app into Applications. Choose the extracted `gossamer` executable in **Gossamer → Settings**.
 
-```sh
-brew install --cask ryanwersal/tools/gossamer-desktop
-```
+The release tooling also generates a `gossamer-desktop` cask that depends on the separate `gossamer` CLI cask. Homebrew availability depends on publication to the tap.
 
 Release builds use an ad-hoc signature. They are not notarized. If macOS blocks a downloaded app, review [Apple’s guidance on opening apps safely](https://support.apple.com/en-us/102445) and verify the release before deciding whether to open it.
 

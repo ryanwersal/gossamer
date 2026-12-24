@@ -107,7 +107,7 @@ run = [
 ]
 
 [tasks.publish]
-description = "Publish all four archives from the release workflow"
+description = "Publish the CLI and desktop archives from the release workflow"
 tools = { python = "3.14.6", gh = "2.106.0" }
 run = "python tools/release.py publish"
 
@@ -117,7 +117,7 @@ tools = { python = "3.14.6" }
 run = "python tools/release.py test-install"
 
 [tasks.update-tap]
-description = "Sync the Homebrew cask to the latest published version"
+description = "Sync both Homebrew casks to the latest published version"
 depends = ["test:install"]
 tools = { python = "3.14.6", gh = "2.106.0", jj = "0.48.0" }
 run = "python tools/release.py update-tap"
