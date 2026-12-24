@@ -31,18 +31,20 @@ pub(crate) fn markdown_path(url: &Url) -> bool {
 
 pub(crate) fn analyze(
     root: &Url,
-    robots: &str,
+    scope: &crate::discovery::Scope,
+    robots_available: bool,
     documents: &BTreeMap<Url, String>,
     site: &Site,
     options: &Options,
-    production: Option<&Url>,
 ) -> anyhow::Result<Vec<Finding>> {
-    let mut findings = access::analyze(root, robots, site, options);
+    let robots = robots_available.then_some(scope.robots.as_str());
+    let mut findings = access::analyze_scoped(root, robots, site, options, |u| scope.matches(u));
+    let production = scope.production.as_ref();
     let index = root.join("/llms.txt")?;
     let checked = site.responses.contains_key(&index);
     let body = documents.get(&index).map(String::as_str);
     findings.extend(
-        geo::analyze(root, robots, body, options)
+        geo::analyze(root, robots.unwrap_or_default(), body, options)
             .into_iter()
             .filter(|f| checked || f.rule != "geo.llms-missing"),
     );

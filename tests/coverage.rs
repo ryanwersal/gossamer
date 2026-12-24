@@ -42,17 +42,12 @@ async fn crawl(
                 assert_ne!(reader.read_line(&mut request).await.unwrap(), 0);
             }
             let path = request.split_whitespace().nth(1).unwrap();
-            let (status, body) = match path {
-                "/robots.txt" => (200, "User-agent: *\nAllow: /"),
-                "/sitemap.xml" => (200, sitemap.as_str()),
-                "/failed.xml" => (503, ""),
-                _ => {
-                    let (_, body) = routes
-                        .iter()
-                        .find(|(p, _)| *p == path)
-                        .unwrap_or_else(|| panic!("unexpected request {path}"));
-                    (200, *body)
-                }
+            let (status, body) = match routes.iter().find(|(p, _)| *p == path) {
+                Some((_, body)) => (200, *body),
+                None if path == "/robots.txt" => (200, "User-agent: *\nAllow: /"),
+                None if path == "/sitemap.xml" => (200, sitemap.as_str()),
+                None if path == "/failed.xml" => (503, ""),
+                None => panic!("unexpected request {path}"),
             };
             if matches!(path, "/gate-a" | "/gate-b") {
                 // Neither browser can finish until both have started their subrequests.
@@ -86,6 +81,47 @@ async fn crawl(
         _ = server => unreachable!(),
         _ = sleep(Duration::from_secs(10)) => panic!("crawl timed out"),
     }
+}
+
+#[tokio::test]
+async fn policy_review_respects_capture_scope_without_fetching_disallowed_urls()
+-> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("site.db");
+    let options = Crawl {
+        production_origin: Some(Url::parse("https://example.org/")?),
+        exclude: vec!["/private/excluded".into()],
+        ..Default::default()
+    };
+    let routes = [
+        ("/", "Home"),
+        ("/robots.txt", "User-agent: *\nDisallow: /private/"),
+        (
+            "/sitemap.xml",
+            "<urlset>
+            <url><loc>https://example.org/private/listed</loc></url>
+            <url><loc>https://example.org/private/excluded</loc></url>
+        </urlset>",
+        ),
+    ];
+    let live = crawl(options, Some(&path), "", &routes).await?;
+    let (defaults, _, links, policy) = Config::default().compile(&engine::rules())?;
+    let replay = Audit::replay(&path, &defaults, &policy)?;
+    for mut audit in [live, replay] {
+        let blocked = audit.root.join("/private/listed")?;
+        assert!(audit.site.robots_blocked.contains(&blocked));
+        assert_eq!(audit.site.responses.len(), 1);
+        audit.finish(&policy, &links).await?;
+        let mut issues = audit.findings.iter().filter(|f| f.rule == "aeo.access");
+        assert!(issues.any(|f| f.url == blocked.as_str() && f.evidence.contains("policy-only")));
+        assert!(
+            !audit
+                .findings
+                .iter()
+                .any(|f| f.rule == "aeo.access" && f.url.ends_with("excluded"))
+        );
+    }
+    Ok(())
 }
 
 #[tokio::test]

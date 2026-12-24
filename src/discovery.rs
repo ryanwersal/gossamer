@@ -46,7 +46,7 @@ pub fn patterns(values: &[String]) -> Result<GlobSet> {
 
 pub struct Scope {
     root: Url,
-    production: Option<Url>,
+    pub(crate) production: Option<Url>,
     include: GlobSet,
     exclude: GlobSet,
     pub robots: String,

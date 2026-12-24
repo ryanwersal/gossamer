@@ -1,6 +1,8 @@
 # Page-level AI access
 
-The AEO plugin checks the robots.txt policy against the pages in the crawl. Only successful fetches with a parsed page on that origin participate. An empty policy implies default allow. Check `robots.unavailable` before relying on the result.
+The AEO plugin checks the captured robots.txt policy once for each parsed page and each in-scope sitemap URL on the crawl origin. This includes listed URLs that robots.txt prevented Gossamer from fetching. The check makes no requests. It skips URLs with credentials and treats fragment variants as one target while preserving distinct queries.
+
+An empty captured policy implies default allow. When the policy is unavailable, Gossamer skips access comparisons and still checks Content-Signal response headers on parsed pages.
 
 ## Expectations
 
@@ -12,6 +14,7 @@ GPTBot = "block"
 Google-Extended = "block"
 ChatGPT-User = "ignore"
 OAI-SearchBot = "allow"
+Bingbot = "allow"
 ```
 
 | Role | Tokens | Default |
@@ -22,16 +25,18 @@ OAI-SearchBot = "allow"
 | google-extended | Google-Extended | ignore |
 | custom | Other configured tokens | ignore |
 
+Bingbot is opt-in. Remove its entry from the example to keep the default search checks.
+
 The role groups reflect the distinctions in the [OpenAI crawler guide](https://developers.openai.com/api/docs/bots), [Claude crawler guide](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler) and [Perplexity crawler guide](https://docs.perplexity.ai/docs/resources/perplexity-crawlers). User-triggered requests may bypass robots rules. [Google-Extended](https://developers.google.com/crawling/docs/google-extended) is a product control for certain training and grounding uses. It has no separate HTTP crawler and its setting is independent of Googlebot search access.
 
 ## Findings
 
-- `aeo.access` reports mismatches at the page URL with token, role, expected and actual policy, selected group and matching line or default decision. Specific groups replace wildcard rules. Repeated groups merge. The longest matching path pattern wins with Allow winning ties. Matching includes the query and excludes the fragment.
+- `aeo.access` reports mismatches at the target URL with token, role, expected and actual policy, selected group and matching line or default decision. Evidence includes `policy-only` for a listed URL with neither a parsed page nor a recorded HTTP status. An HTTP denial or challenge describes Gossamer’s request only. Specific groups replace wildcard rules. Repeated groups merge. The longest matching path pattern wins with Allow winning ties.
 - `aeo.access-config` flags invalid expectation values or a malformed agents table.
 - `aeo.content-signal` reports explicit yes/no preferences for search, ai-input and ai-train in [robots.txt](https://developers.cloudflare.com/bots/additional-configurations/managed-robots-txt/) and the [Content-Signal response header](https://blog.cloudflare.com/markdown-for-agents/). Unset means no recognized declaration from that source.
 - `aeo.content-signal-conflict` reports both yes and no for one use within a scope or between a robots declaration and the page header. Named groups remain separate from wildcard declarations. Preferences never change robots matching. Allowing a fetch and declining training are compatible.
 
-These checks describe published policy. They cannot verify enforcement, provider compliance, indexing or citations.
+Content-Signal findings remain limited to parsed pages. These checks describe published policy. They cannot verify enforcement, provider visits, indexing or citations.
 
 ## Benchmark
 

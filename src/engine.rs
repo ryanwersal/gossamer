@@ -98,10 +98,8 @@ pub struct Audit {
     pub rendered: usize,
     sources: Vec<(String, Url)>,
     replay: bool,
-    robots: String,
     markdown: BTreeMap<Url, String>,
     alternates: BTreeMap<Url, BTreeSet<Url>>,
-    production: Option<Url>,
 }
 struct Analysis {
     response: Response,
@@ -368,7 +366,10 @@ impl Audit {
         findings.extend(runtime);
         let mut capture = c.clone();
         capture.production_origin = origin;
-        let scope = Scope::new(&root, &capture)?;
+        let dates = db.discovery(&mut capture)?;
+        let mut scope = Scope::new(&root, &capture)?;
+        scope.robots = robots;
+        scope.lastmod = dates;
         let mut audit = Audit {
             root,
             site: Site {
@@ -379,10 +380,8 @@ impl Audit {
             rendered: 0,
             sources: vec![],
             replay: true,
-            robots,
             markdown: BTreeMap::new(),
             alternates: BTreeMap::new(),
-            production: capture.production_origin,
         };
         db.visit(|url, file, rendered| {
             let mut result = analyze(&url, &file, &file.body, policy);
@@ -395,10 +394,11 @@ impl Audit {
             }
             audit.record(url, result, &scope, c, policy);
         })?;
+        audit.finish_capture(&scope, policy)?;
         Ok(audit)
     }
 
-    pub async fn finish(&mut self, policy: &Policy, links: &links::Config) -> Result<()> {
+    fn finish_capture(&mut self, scope: &Scope, policy: &Policy) -> Result<()> {
         // Snapshots preserve robots exclusions without fabricating HTTP responses.
         self.site.robots_blocked.extend(
             self.findings
@@ -406,6 +406,21 @@ impl Audit {
                 .filter(|f| f.rule == "robots.blocked")
                 .filter_map(|f| Url::parse(&f.url).ok()),
         );
+        if policy.plugin_enabled(aeo::NAME) {
+            let available = !self.findings.iter().any(|f| f.rule == "robots.unavailable");
+            self.findings.extend(aeo::analyze(
+                &self.root,
+                scope,
+                available,
+                &self.markdown,
+                &self.site,
+                &policy.options,
+            )?);
+        }
+        Ok(())
+    }
+
+    pub async fn finish(&mut self, policy: &Policy, links: &links::Config) -> Result<()> {
         let complete = discovery::sitemaps_complete(&self.findings);
         self.findings.extend(graph::analyze_with_coverage(
             &self.root,
@@ -420,14 +435,6 @@ impl Audit {
                 &self.markdown,
                 links.max_redirects,
             ));
-            self.findings.extend(aeo::analyze(
-                &self.root,
-                &self.robots,
-                &self.markdown,
-                &self.site,
-                &policy.options,
-                self.production.as_ref(),
-            )?);
         }
         let sources = std::mem::take(&mut self.sources);
         checks::asset_sources(&mut self.findings, &sources);
@@ -617,10 +624,8 @@ pub async fn crawl(
         rendered: 0,
         sources: vec![],
         replay: false,
-        robots: scope.robots.clone(),
         markdown: BTreeMap::new(),
         alternates: BTreeMap::new(),
-        production: c.production_origin.clone(),
     };
     let mut queued = HashSet::new();
     todo.retain_mut(|u| {
@@ -719,7 +724,9 @@ pub async fn crawl(
         "crawl scope and robots policy admitted no URLs"
     );
     if let Some(db) = db {
+        db.save_discovery(&scope.lastmod, c)?;
         db.finish(c.production_origin.as_ref(), &scope.robots, &audit.findings)?
     }
+    audit.finish_capture(&scope, &policy)?;
     Ok(audit)
 }

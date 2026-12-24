@@ -1,5 +1,6 @@
 use crate::{Finding, Options, Rule, Setting, Site};
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use url::{Position, Url};
@@ -207,9 +208,22 @@ fn parse(text: &str) -> BTreeMap<String, Policy> {
     policies
 }
 
+#[cfg(test)]
 pub fn analyze(root: &Url, robots: &str, site: &Site, options: &Options) -> Vec<Finding> {
+    analyze_scoped(root, Some(robots), site, options, |_| true)
+}
+
+/// Apply crawl scope to sitemap entries independently of robots permission.
+/// An unavailable policy leaves only response header preferences to inspect.
+pub fn analyze_scoped(
+    root: &Url,
+    robots: Option<&str>,
+    site: &Site,
+    options: &Options,
+    in_scope: impl Fn(&Url) -> bool,
+) -> Vec<Finding> {
     let mut out = Vec::new();
-    let policies = parse(robots);
+    let policies = robots.map(parse).unwrap_or_default();
     let mut bots: BTreeMap<_, _> = BOTS
         .iter()
         .map(|&(token, role)| {
@@ -255,7 +269,9 @@ pub fn analyze(root: &Url, robots: &str, site: &Site, options: &Options) -> Vec<
     let global = policies.get("*").unwrap_or(&fallback);
     let mut groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
     for (name, &(token, role, expected)) in &bots {
-        if let Some(expected) = expected {
+        if robots.is_some()
+            && let Some(expected) = expected
+        {
             let scope = if policies.get(name).is_some_and(|p| !p.groups.is_empty()) {
                 name.as_str()
             } else {
@@ -272,10 +288,36 @@ pub fn analyze(root: &Url, robots: &str, site: &Site, options: &Options) -> Vec<
         .filter(|(scope, p)| scope.as_str() != "*" && p.signals.0 != [0; 3])
         .collect();
     let origin = root.origin();
+    let eligible = |url: &Url| crate::http::safe(url) && url.origin() == origin;
+    let mut targets = BTreeSet::new();
     for (url, response) in &site.responses {
-        if response.page.is_none() || response.error.is_some() || url.origin() != origin {
-            continue;
+        if response.page.is_some() && response.error.is_none() && eligible(url) {
+            targets.insert(Cow::Borrowed(url));
         }
+    }
+    if !groups.is_empty() {
+        for url in &site.sitemap {
+            if !eligible(url) {
+                continue;
+            }
+            let mut url = Cow::Borrowed(url);
+            if url.fragment().is_some() {
+                url.to_mut().set_fragment(None);
+            }
+            if in_scope(&url) {
+                targets.insert(url);
+            }
+        }
+    }
+    for target in targets {
+        let url = target.as_ref();
+        let response = site.responses.get(url);
+        let page = response.filter(|r| r.page.is_some() && r.error.is_none());
+        let observation = if page.is_none() && response.is_none_or(|r| r.status == 0) {
+            " (policy-only)"
+        } else {
+            ""
+        };
         let path =
             robotstxt::parser::escape_pattern(&url[Position::BeforePath..Position::AfterQuery]);
         for (&scope, agents) in &groups {
@@ -305,10 +347,11 @@ pub fn analyze(root: &Url, robots: &str, site: &Site, options: &Options) -> Vec<
                 let expected = state(expected);
                 let actual = state(allowed);
                 out.push(Finding::new(url,"aeo.access",format!(
-                    "bot={token} role={role} expected={expected} actual={actual} robots.txt group={scope} {evidence}"
+                    "bot={token} role={role} expected={expected} actual={actual} robots.txt group={scope} {evidence}{observation}"
                 )));
             }
         }
+        let Some(response) = page else { continue };
         let mut header = Signals::default();
         if let Some(value) = response.headers.get("content-signal") {
             header.add(value);
@@ -347,6 +390,126 @@ mod tests {
         }
         s
     }
+    #[test]
+    fn listed_and_parsed_urls_share_one_policy_check() {
+        let mut s = site(&["/both", "/page"]);
+        for path in [
+            "/both",
+            "/both#part",
+            "/blocked#one",
+            "/blocked#two",
+            "/listed?q=1",
+        ] {
+            s.sitemap.insert(root().join(path).unwrap());
+        }
+        s.robots_blocked.insert(root().join("/blocked").unwrap());
+        let robots =
+            "User-agent: *\nContent-Signal: search=yes\nUser-agent: Googlebot\nDisallow: /";
+        let results = analyze_scoped(&root(), Some(robots), &s, &Options::new(), |url| {
+            url.path() != "/page"
+        });
+        let access: Vec<_> = results.iter().filter(|f| f.rule == "aeo.access").collect();
+        assert_eq!(access.len(), 4);
+        for path in ["/page", "/both", "/blocked", "/listed?q=1"] {
+            let url = root().join(path).unwrap();
+            let finding = access.iter().find(|f| f.url == url.as_str()).unwrap();
+            assert_eq!(
+                finding.evidence.contains("policy-only"),
+                !s.responses.contains_key(&url)
+            );
+        }
+        let signals: Vec<_> = results
+            .iter()
+            .filter(|f| f.rule == "aeo.content-signal")
+            .collect();
+        assert_eq!(signals.len(), 2);
+        assert!(
+            signals
+                .iter()
+                .all(|f| f.url.ends_with("/page") || f.url.ends_with("/both"))
+        );
+    }
+
+    #[test]
+    fn listed_targets_require_safe_origin_scope_and_explicit_bingbot_expectation() {
+        let mut s = site(&["https://user@example.org/page"]);
+        for path in [
+            "/included",
+            "/excluded",
+            "https://example.net/",
+            "https://user@example.org/",
+            "file:///other",
+        ] {
+            s.sitemap.insert(root().join(path).unwrap());
+        }
+        let robots = Some("User-agent: Bingbot\nDisallow: /");
+        let scope = |url: &Url| url.path() != "/excluded";
+        assert!(analyze_scoped(&root(), robots, &s, &Options::new(), scope).is_empty());
+        let options = toml::from_str(
+            r#"["aeo.access".agents]
+Bingbot = "allow""#,
+        )
+        .unwrap();
+        let results = analyze_scoped(&root(), robots, &s, &options, scope);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].url, "https://example.org/included");
+        assert!(results[0].evidence.contains("bot=Bingbot"));
+    }
+
+    #[test]
+    fn unavailable_policy_preserves_header_preferences_without_assuming_allow() {
+        let mut s = site(&["/"]);
+        s.sitemap.insert(root().join("/listed").unwrap());
+        s.responses
+            .get_mut(&root())
+            .unwrap()
+            .headers
+            .insert("content-signal".into(), "ai-train=no".into());
+        let options = toml::from_str(
+            r#"["aeo.access".agents]
+GPTBot = "block""#,
+        )
+        .unwrap();
+        let results = analyze_scoped(&root(), None, &s, &options, |_| true);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].rule, "aeo.content-signal");
+        assert!(results[0].evidence.contains("Content-Signal-header=no"));
+        let known = analyze_scoped(&root(), Some(""), &s, &options, |_| true);
+        assert_eq!(known.iter().filter(|f| f.rule == "aeo.access").count(), 2);
+    }
+
+    #[test]
+    fn listed_nonpages_distinguish_http_responses_from_missing_observations() {
+        let mut s = Site::default();
+        for (path, status) in [("/denied", 403), ("/failed", 0)] {
+            let url = root().join(path).unwrap();
+            s.sitemap.insert(url.clone());
+            s.responses.insert(
+                url,
+                Response {
+                    status,
+                    headers: BTreeMap::from([("content-signal".into(), "ai-input=no".into())]),
+                    error: (status == 0).then(|| "timeout".into()),
+                    ..Default::default()
+                },
+            );
+        }
+        let results = analyze(
+            &root(),
+            "User-agent: Googlebot\nDisallow: /",
+            &s,
+            &Options::new(),
+        );
+        assert_eq!(results.len(), 2);
+        for f in results {
+            assert_eq!(f.rule, "aeo.access");
+            assert_eq!(
+                f.evidence.contains("policy-only"),
+                f.url.ends_with("/failed")
+            );
+        }
+    }
+
     #[test]
     fn per_page_roles_and_exceptions() {
         let mut s = site(&[
