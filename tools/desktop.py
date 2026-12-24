@@ -31,7 +31,8 @@ def compile_swift(arch, output, sources, optimize=True):
 def test():
     binary = TARGET / "desktop-tests"
     compile_swift(platform.machine(), binary, [
-        SOURCES / "Driver.swift", SOURCES / "Report.swift", "desktop/Tests/Tests.swift",
+        SOURCES / "Driver.swift", SOURCES / "Report.swift", SOURCES / "FindingsTable.swift",
+        "desktop/Tests/Tests.swift",
     ], optimize=False)
 
     class Fixture(BaseHTTPRequestHandler):

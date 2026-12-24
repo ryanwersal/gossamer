@@ -1,23 +1,5 @@
 import SwiftUI
 
-extension Severity {
-    var color: Color {
-        switch self {
-        case .error: .red
-        case .warn: .orange
-        case .info: .blue
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .error: "xmark.octagon.fill"
-        case .warn: "exclamationmark.triangle.fill"
-        case .info: "info.circle.fill"
-        }
-    }
-}
-
 struct Results: View {
     let report: Report
     let started: Date
@@ -41,20 +23,41 @@ struct Results: View {
     @State private var filter = Filter()
     @State private var selected: Int?
     @State private var visible: [Row] = []
+    @State private var tableID = UUID()
     @State private var inspecting = true
     @State private var exportError: String?
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $query.rule) {
-                Section("Rules · \(report.byRule.count)") {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    Text("Rules · \(report.byRule.count)")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 8).padding(.bottom, 4)
                     ForEach(report.byRule, id: \.id) { rule in
-                        Text(rule.id).lineLimit(1)
-                            .badge(rule.count)
-                            .help(report.rules[rule.id]?.description ?? rule.id)
-                            .tag(rule.id)
+                        let active = rule.id == query.rule
+                        Button {
+                            query.rule = active ? nil : rule.id
+                        } label: {
+                            HStack {
+                                Text(rule.id).lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(rule.count, format: .number).monospacedDigit()
+                                    .foregroundStyle(.secondary).fixedSize()
+                            }
+                            .font(.callout)
+                            .padding(.horizontal, 8).padding(.vertical, 5)
+                            .background(
+                                Color.ocean.opacity(active ? 0.15 : 0), in: RoundedRectangle(cornerRadius: 7)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                        .help(report.rules[rule.id]?.description ?? rule.id)
                     }
                 }
+                .padding(.horizontal, 10).padding(.bottom, 10)
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 Button {
@@ -124,6 +127,7 @@ struct Results: View {
                 let prior = visible.first { $0.id == selected }
                 selected = prior?.finalID(in: rows)
             }
+            tableID = UUID()
             applied = input
             visible = rows
             if !rows.contains(where: { $0.id == selected }) { selected = rows.first?.id }
@@ -139,29 +143,7 @@ struct Results: View {
     }
 
     private var findings: some View {
-        Table(visible, selection: $selected, sortOrder: $query.order) {
-            TableColumn("Severity", value: \.rank) { row in
-                Label {
-                    Text(row.finding.severity.label)
-                } icon: {
-                    Image(systemName: row.finding.severity.symbol).foregroundStyle(row.finding.severity.color)
-                }
-            }.width(86)
-            TableColumn("Rule", value: \.rule).width(min: 110, ideal: 155)
-            TableColumn("URL or path", value: \.url) { row in
-                Text(row.url).lineLimit(1).truncationMode(.middle)
-            }.width(min: 160, ideal: 300)
-            TableColumn("Evidence", value: \.evidence) { row in
-                Text(row.evidence).lineLimit(1)
-            }.width(min: 100, ideal: 170)
-        }
-        .contextMenu(forSelectionType: Int.self) { ids in
-            if let id = ids.first, let row = visible.first(where: { $0.id == id }) {
-                Button("Copy URL or path") { copy(row.url) }
-                Button("Copy evidence") { copy(row.evidence) }
-                if let target = webURL(row.url) { Link("Open in browser", destination: target) }
-            }
-        } primaryAction: { _ in
+        FindingsTable(rows: visible, revision: tableID, selection: $selected, order: $query.order) {
             inspecting = true
         }
         .overlay {
@@ -354,12 +336,6 @@ private struct Breakdown: View {
     }
 }
 
-@MainActor
-private func copy(_ value: String) {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(value, forType: .string)
-}
-
 private struct Inspector: View {
     let finding: Finding
     let rule: Rule?
@@ -409,7 +385,7 @@ private struct Inspector: View {
                     Link(destination: url) { Image(systemName: "safari") }.help("Open in browser")
                 }
                 Button {
-                    copy(value)
+                    copyToClipboard(value)
                 } label: {
                     Image(systemName: "doc.on.doc")
                 }

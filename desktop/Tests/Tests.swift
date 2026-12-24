@@ -1,10 +1,12 @@
 import Foundation
+import SwiftUI
 
 @main
 struct Tests {
     @MainActor
     static func main() async throws {
         try await liveResults()
+        tableUpdates()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -122,6 +124,32 @@ struct Tests {
         let replay = try await driver.load(.snapshot(snapshot), project: project, executable: cli)
         precondition(replay.rows.count == 1 && replay.rows.first?.url == crawl.rows.first?.url)
         print("Desktop reports, authenticated crawl, configuration and snapshot checks passed")
+    }
+
+    @MainActor
+    static func tableUpdates() {
+        _ = NSApplication.shared
+        var selected: Int? = 0
+        var order = Query.defaultOrder
+        let sample = Finding(url: "/a", rule: "b", evidence: "", severity: .warn)
+        func view(_ rows: [Row]) -> FindingsTable {
+            FindingsTable(
+                rows: rows, revision: UUID(), selection: Binding(get: { selected }, set: { selected = $0 }),
+                order: Binding(get: { order }, set: { order = $0 }), inspect: {})
+        }
+        let initial = view([Row(id: 0, finding: sample)])
+        let table = initial.makeTable()
+        table.apply(initial)
+        precondition(table.selectedRow == 0)
+        let batch = (0..<100_000).reversed().map { Row(id: $0, finding: sample) }
+        table.apply(view(batch))
+        precondition(table.numberOfRows == batch.count && table.selectedRow == batch.count - 1)
+        table.selectRowIndexes(IndexSet(integer: 42), byExtendingSelection: false)
+        precondition(selected == batch[42].id)
+        table.sortDescriptors = [NSSortDescriptor(key: "URL or path", ascending: false)]
+        precondition(order.first == KeyPathComparator(\Row.url, order: .reverse))
+        table.apply(view(Array(batch.reversed())))
+        precondition(table.selectedRow == selected)
     }
 
     static func liveResults() async throws {
