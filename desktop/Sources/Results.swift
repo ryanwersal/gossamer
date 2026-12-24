@@ -20,8 +20,24 @@ extension Severity {
 
 struct Results: View {
     let report: Report
+    let started: Date
+    let cancel: () -> Void
+    private struct Input: Equatable {
+        let query: Query
+        let count: Int
+        let live: Bool
+    }
+    private var input: Input {
+        Input(query: query, count: report.rows.count, live: report.progress != nil)
+    }
     @State private var query = Query()
-    @State private var applied: Query?
+    @State private var applied: Input?
+    @State private var sorting: Input?
+    // Coalesce incoming batches during a slow sort. A user query always takes priority.
+    private var requested: Input {
+        if let sorting, sorting.live && input.live && sorting.query == query { return sorting }
+        return input
+    }
     @State private var filter = Filter()
     @State private var selected: Int?
     @State private var visible: [Row] = []
@@ -62,7 +78,7 @@ struct Results: View {
 
         } detail: {
             VStack(spacing: 0) {
-                Breakdown(report: report, query: $query)
+                Breakdown(report: report, query: $query, started: started, cancel: cancel)
                 Divider()
                 findings
                 Divider()
@@ -79,8 +95,7 @@ struct Results: View {
             .background(Color(nsColor: .windowBackgroundColor))
             .searchable(text: $query.text, prompt: "Search findings")
             .inspector(isPresented: $inspecting) {
-                if let selected {
-                    let finding = report.rows[selected].finding
+                if let selected, let finding = visible.first(where: { $0.id == selected })?.finding {
                     Inspector(finding: finding, rule: report.rules[finding.rule])
                         .id(selected)
                         .inspectorColumnWidth(min: 260, ideal: 322, max: 480)
@@ -90,17 +105,25 @@ struct Results: View {
             }
             .toolbar {
                 Button("Export filtered JSON", systemImage: "square.and.arrow.up") { export() }
-                    .disabled(applied != query)
+                    .disabled(input.live || applied != input)
                     .help("Save matching findings as JSON").keyboardShortcut("s", modifiers: [.command, .shift])
                 Button("Inspector", systemImage: "sidebar.right") { inspecting.toggle() }
                     .help("Show or hide finding details").keyboardShortcut("i", modifiers: [.option, .command])
             }
         }
-        .task(id: query) {
-            let input = query
-            if !input.text.isEmpty { try? await Task.sleep(for: .milliseconds(160)) }
+        .task(id: requested) {
+            let input = input
+            sorting = input
+            defer { if sorting == input { sorting = nil } }
+            if !input.query.text.isEmpty && input.query.text != applied?.query.text {
+                try? await Task.sleep(for: .milliseconds(160))
+            }
             guard !Task.isCancelled else { return }
-            guard let rows = try? await filter.matches(report, input), !Task.isCancelled else { return }
+            guard let rows = try? await filter.matches(report, input.query), !Task.isCancelled else { return }
+            if applied?.live == true && !input.live {
+                let prior = visible.first { $0.id == selected }
+                selected = prior?.finalID(in: rows)
+            }
             applied = input
             visible = rows
             if !rows.contains(where: { $0.id == selected }) { selected = rows.first?.id }
@@ -133,8 +156,7 @@ struct Results: View {
             }.width(min: 100, ideal: 170)
         }
         .contextMenu(forSelectionType: Int.self) { ids in
-            if let id = ids.first {
-                let row = report.rows[id]
+            if let id = ids.first, let row = visible.first(where: { $0.id == id }) {
                 Button("Copy URL or path") { copy(row.url) }
                 Button("Copy evidence") { copy(row.evidence) }
                 if let target = webURL(row.url) { Link("Open in browser", destination: target) }
@@ -143,8 +165,12 @@ struct Results: View {
             inspecting = true
         }
         .overlay {
-            if applied != query {
+            if applied?.query != query || (visible.isEmpty && applied != input) {
                 ProgressView().controlSize(.small)
+            } else if input.live && report.rows.isEmpty {
+                ContentUnavailableView(
+                    "Waiting for findings", systemImage: "antenna.radiowaves.left.and.right",
+                    description: Text("New detections will appear here as the audit runs."))
             } else if report.rows.isEmpty {
                 ContentUnavailableView(
                     "No findings reported", systemImage: "checkmark.circle",
@@ -158,7 +184,7 @@ struct Results: View {
     }
 
     private func export() {
-        guard applied == query else { return }
+        guard !input.live, applied == input else { return }
         let rows = visible
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
@@ -178,16 +204,94 @@ struct Results: View {
     }
 }
 
+private struct LiveStatus: View {
+    let progress: CrawlProgress
+    let started: Date
+    let cancel: () -> Void
+
+    private var title: String {
+        switch progress.phase {
+        case .discovery: "Reading robots and sitemaps"
+        case .crawl: "Crawling URLs"
+        case .analysis: "Analyzing the site"
+        case .links: progress.pending == 0 ? "Finishing report" : "Checking links"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text(title).font(.headline)
+                Text("Live").font(.caption.weight(.semibold)).padding(.horizontal, 7).padding(.vertical, 2)
+                    .foregroundStyle(Color.ocean).background(Color.ocean.opacity(0.11), in: Capsule())
+                    .help("Findings are provisional until the audit finishes.")
+                Spacer()
+                Text(started, style: .timer).foregroundStyle(.secondary)
+                Button("Cancel", role: .cancel, action: cancel).keyboardShortcut(.cancelAction)
+            }
+            if progress.phase == .crawl || progress.phase == .links {
+                let total = progress.completed + progress.pending
+                if total > 0 {
+                    ProgressView(value: Double(progress.completed), total: Double(total))
+                        .accessibilityLabel("Known work completed")
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        counts
+                        Spacer(minLength: 12)
+                        estimate
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        counts
+                        estimate
+                    }
+                }
+                .font(.callout).foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+        }
+        .monospacedDigit()
+    }
+
+    private var counts: some View {
+        HStack(spacing: 12) {
+            Text("\(progress.completed) checked")
+            Text("\(progress.pending) pending")
+        }
+    }
+
+    private var estimate: some View {
+        HStack(spacing: 12) {
+            if let rate = progress.rate {
+                Text("\(rate, format: .number.precision(.fractionLength(1)))/s")
+            }
+            if let remaining = progress.remaining {
+                let time = Duration.seconds(remaining).formatted(
+                    .units(allowed: [.hours, .minutes, .seconds], maximumUnitCount: 2))
+                Text("~\(time) in queue")
+                    .help("At this phase’s average rate. New discoveries can extend the queue.")
+            }
+        }
+    }
+}
+
 private struct Breakdown: View {
     let report: Report
     @Binding var query: Query
+    let started: Date
+    let cancel: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text(report.status).font(.headline)
-                Spacer()
-                Text("\(report.affected) affected URLs").foregroundStyle(.secondary)
+            if let progress = report.progress {
+                LiveStatus(progress: progress, started: started, cancel: cancel)
+            } else {
+                HStack {
+                    Text(report.status).font(.headline)
+                    Spacer()
+                    Text("\(report.affected) affected URLs").foregroundStyle(.secondary)
+                }
             }
             HStack(spacing: 8) {
                 metric(nil, "All findings", report.rows.count, "chart.bar.fill", .ocean)
@@ -226,14 +330,17 @@ private struct Breakdown: View {
             }
         } label: {
             VStack(alignment: .leading, spacing: 5) {
-                Label {
-                    Text(title).font(.callout)
-                } icon: {
-                    Image(systemName: symbol).foregroundStyle(color)
+                ViewThatFits(in: .horizontal) {
+                    Label {
+                        Text(title).font(.callout)
+                    } icon: {
+                        Image(systemName: symbol).foregroundStyle(color)
+                    }
+                    Image(systemName: symbol).foregroundStyle(color).accessibilityLabel(title)
                 }
-                .lineLimit(1)
                 Text(count, format: .number)
                     .font(.system(size: 25, weight: .semibold, design: .rounded)).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.55)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)

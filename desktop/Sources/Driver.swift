@@ -45,7 +45,28 @@ enum Source: Sendable {
     }
 }
 
+struct LiveFeed {
+    var report: Report
+    private var pending = Data()
+
+    init(_ report: Report) { self.report = report }
+
+    mutating func consume(_ bytes: Data) throws -> Bool {
+        pending.append(bytes)
+        guard let end = pending.lastIndex(of: 10) else { return false }
+        let decoder = JSONDecoder()
+        for line in pending[...end].split(separator: 10) {
+            try Task.checkCancellation()
+            report.update(try decoder.decode(CrawlProgress.self, from: line))
+        }
+        pending.removeSubrange(...end)
+        return true
+    }
+}
+
 actor Driver {
+    typealias Publish = @MainActor @Sendable (Report) -> Void
+
     static var installed: URL? {
         let prefixes = ["/opt/homebrew/bin", "/usr/local/bin"]
         #if arch(arm64)
@@ -61,14 +82,27 @@ actor Driver {
         if process.isRunning { process.terminate() }
     }
 
+    private func follow(_ file: URL, report: Report, publish: Publish) async throws {
+        let reader = try FileHandle(forReadingFrom: file)
+        defer { try? reader.close() }
+        var feed = LiveFeed(report)
+        while !Task.isCancelled {
+            if let bytes = try reader.readToEnd(), try feed.consume(bytes) {
+                await publish(feed.report)
+            }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+    }
+
     private func run(
         _ executable: URL, _ arguments: [String], in directory: URL, scratch: URL,
-        credentials: [String: String] = [:]
+        credentials: [String: String] = [:], live: Report? = nil, publish: @escaping Publish = { _ in }
     ) async throws -> (Data, String) {
         try Task.checkCancellation()
         let process = Process()
         process.executableURL = executable
-        process.arguments = arguments
+        let result = scratch.appendingPathComponent("report.json")
+        process.arguments = arguments + (live == nil ? [] : ["--progress", "--output", result.path])
         process.currentDirectoryURL = directory
         let allowed = ["HOME", "TMPDIR", "USER", "LANG", "NODE_PATH", "PLAYWRIGHT_BROWSERS_PATH"]
         var environment = ProcessInfo.processInfo.environment.filter { allowed.contains($0.key) }
@@ -89,6 +123,12 @@ actor Driver {
         }
         process.standardOutput = stdout
         process.standardError = stderr
+        let updates = Task {
+            if let live {
+                try await follow(out, report: live, publish: publish)
+            }
+        }
+        defer { updates.cancel() }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (exit: CheckedContinuation<Void, Error>) in
                 process.terminationHandler = { _ in exit.resume() }
@@ -102,17 +142,22 @@ actor Driver {
         } onCancel: {
             Task { await self.stop(process) }
         }
+        updates.cancel()
+        _ = await updates.result
         try Task.checkCancellation()
         let message = try String(contentsOf: err, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         guard process.terminationReason == .exit, process.terminationStatus == 0 else {
+            if live != nil && message.contains("unexpected argument '--progress'") {
+                throw AuditError("Update the Gossamer CLI in Homebrew to enable live crawls.")
+            }
             throw AuditError(message.isEmpty ? "Gossamer stopped unexpectedly." : String(message.prefix(2000)))
         }
-        return (try Data(contentsOf: out), message)
+        return (try Data(contentsOf: live == nil ? out : result), message)
     }
 
     func load(
         _ source: Source, project: Project, executable: URL?,
-        credentials: [String: String] = [:]
+        credentials: [String: String] = [:], publish: @escaping Publish = { _ in }
     ) async throws -> Report {
         let manager = FileManager.default
         let scratch = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -141,21 +186,27 @@ actor Driver {
             catalog = []
         }
         let data: Data
-        let detail: String
+        var report = Report(title: source.title, detail: project.configName, catalog: catalog)
         if case .report(let url) = source {
             data = try Data(contentsOf: url, options: .mappedIfSafe)
-            detail = catalog.isEmpty ? "Saved report · Rule guide unavailable" : "Saved report"
+            report.detail = catalog.isEmpty ? "Saved report · Rule guide unavailable" : "Saved report"
         } else {
             guard let executable else { throw AuditError("Choose the Gossamer CLI in Settings.") }
+            let live: Report? = if case .crawl = source { report } else { nil }
             let output = try await run(
                 executable, args + project.arguments + ["--format", "json", "--fail-on", "never"],
-                in: directory, scratch: scratch, credentials: credentials)
+                in: directory, scratch: scratch, credentials: credentials, live: live, publish: publish)
             data = output.0
-            detail = output.1.components(separatedBy: "\n").first ?? project.configName
+            report.detail = output.1.components(separatedBy: "\n").first ?? project.configName
         }
         try Task.checkCancellation()
-        let result = try Report(title: source.title, detail: detail, data: data, catalog: catalog)
+        do {
+            report.append(try JSONDecoder().decode([Finding].self, from: data))
+        } catch {
+            throw AuditError(
+                "Expected a Gossamer JSON report with a URL, rule, evidence and severity for every finding.")
+        }
         try Task.checkCancellation()
-        return result
+        return report
     }
 }

@@ -26,7 +26,11 @@ To build both locally, install Xcode with Swift 6 and run `mise run package:desk
 1. Choose **Project folder** to set the CLI working directory. The CLI reads `gossamer.toml` there automatically. Use **Choose config** to pass another TOML file explicitly. Choosing a file first sets its parent as the working directory. Changing folders resets the explicit file and clears credentials.
 2. Enter a full HTTP or HTTPS URL, or leave the field blank to use `crawl.url` from your project. Without a project the app runs in a private temporary folder with CLI defaults.
 3. For an authenticated site, configure [Basic authentication](../README.md#control-a-staging-crawl) with `GOSSAMER_USERNAME` and `GOSSAMER_PASSWORD`. Expand **Basic authentication** and enter the values. The app sends them to this crawl process only. The CLI checks that the requested origin matches the configuration. The app does not load shell profiles or .env files. For other credential variable names, run the CLI and open its JSON output.
-4. Select **Start crawl**. The app waits for a complete report. Cancel to stop the process and keep your previous results.
+4. Select **Start crawl**. Use search, filters and the inspector while new findings arrive. Cancel stops the process and restores the previous report.
+
+**Live** marks provisional results. The app shows discovery, crawling, sitewide analysis and link validation. During crawling, pending URLs include in-flight work and candidates within the URL budget. Link validation counts distinct targets, including those already checked locally. After the first few completions the time estimate uses the current phase’s average rate and known queue. Discoveries, exclusions and slow responses can change the estimate.
+
+When the crawl finishes, Desktop loads the final report with sitewide evidence and duplicates resolved. Filters and the selected finding carry over when still present. Export becomes available once the final rows match the filters. Live crawls require CLI 0.2.1 or newer. See the [progress stream](report.md#watch-a-crawl) for the CLI interface.
 
 Rule presets, overrides, thresholds, request budgets, external probes and rendering come from the same config as CI. The app passes `--fail-on never` so it can display findings at every severity. Configuration and execution failures still stop the audit. Optional [rendering](render.md) requires a working Node and Playwright setup available to the app.
 
@@ -35,7 +39,8 @@ Rule presets, overrides, thresholds, request budgets, external probes and render
 - Open a Gossamer JSON array to review it exactly as saved, including historical severities and duplicate rows. Opening a JSON report does not recrawl the site. You can read the rows even when the CLI is missing.
 - Open a SQLite snapshot (`.db`, `.sqlite` or `.sqlite3`) to rerun `gossamer lint` with the selected policy offline. To save snapshots, use [the CLI](../README.md#first-audit).
 - The summary shows reported errors, warnings and info findings across the whole report. **Coverage limited** flags reported crawl, sitemap, fetch or render gaps. The affected count is the number of unique URL or path strings with findings. An empty or filtered report cannot establish full coverage.
-- Choose a rule, filter by severity, sort a column or search for a URL, evidence, rule ID or description. **All findings** clears filters. Select a row to read the evidence, the impact, a suggested fix and a source. The inspector uses the installed CLI's rule guide. Custom checks show their selector when the matching config is available.
+- Desktop lists errors first, then warnings and info. Within each severity it orders findings by rule ID, URL or path, then evidence. Click a column to change the sort.
+- Choose a rule, filter by severity or search for a URL, evidence, rule ID or description. **All findings** clears filters. Select a row to read the evidence, the impact, a suggested fix and a source. The inspector uses the installed CLI's rule guide. Custom checks show their selector when the matching config is available.
 - Save the matching rows with **Shift-Command-S**. Treat exported URLs, evidence and snapshots as private data. Use **Command-O** to open another file, **Command-N** for a new audit and **Option-Command-I** to toggle the inspector.
 
 ## Develop

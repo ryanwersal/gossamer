@@ -72,7 +72,7 @@ struct Workbench: View {
     var body: some View {
         Group {
             if let report {
-                Results(report: report)
+                Results(report: report, started: started, cancel: stop)
                     .id(report.id)
                     .navigationTitle(report.title)
                     .navigationSubtitle(report.detail)
@@ -84,9 +84,9 @@ struct Workbench: View {
                 Color(nsColor: .windowBackgroundColor)
             }
         }
-        .disabled(activity != nil)
+        .disabled(activity != nil && report?.progress == nil)
         .overlay {
-            if let activity {
+            if let activity, report?.progress == nil {
                 VStack(spacing: 16) {
                     ProgressView()
                     Text(activity).font(.headline)
@@ -153,12 +153,18 @@ struct Workbench: View {
         case .crawl: activity = "Crawling \(source.title)"
         }
         let cli = executable.isEmpty ? Driver.installed : URL(fileURLWithPath: executable)
+        let previous = report
         task = Task {
             do {
                 let loaded = try await driver.load(
-                    source, project: project, executable: cli, credentials: credentials)
-                if !Task.isCancelled { report = loaded }
+                    source, project: project, executable: cli, credentials: credentials
+                ) { update in
+                    if !Task.isCancelled { report = update }
+                }
+                try Task.checkCancellation()
+                report = loaded
             } catch {
+                report = previous
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
             activity = nil

@@ -5,6 +5,7 @@ import plistlib
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -41,14 +42,28 @@ def test():
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.end_headers()
-                self.wfile.write(b"<html><body><h1>Fixture</h1></body></html>")
+                self.wfile.write(b'<a href="/next">Next</a>')
+            elif self.path == "/next":
+                # The first finding must reach the app before the crawl can finish.
+                for _ in range(200):
+                    if gate.exists():
+                        break
+                    time.sleep(0.05)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                try:
+                    self.wfile.write(b"<title>Next</title>" if gate.exists() else b"<p>Timed out</p>")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # The cancellation test closes a pending request.
             else:
                 self.send_error(404)
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+    with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+        gate = Path(temp) / "observed"
         Thread(target=server.serve_forever, daemon=True).start()
         try:
-            run(binary, CLI.resolve(), f"http://127.0.0.1:{server.server_port}/")
+            run(binary, CLI.resolve(), f"http://127.0.0.1:{server.server_port}/", gate)
         finally:
             server.shutdown()
 
