@@ -4,6 +4,8 @@ The AEO plugin checks the captured robots.txt policy once for each parsed page a
 
 An empty captured policy implies default allow. When the policy is unavailable, Gossamer skips access comparisons and still checks Content-Signal response headers on parsed pages.
 
+Snapshots save the original include and exclude patterns alongside the sitemap. When replaying a snapshot from before 0.1.7, supply the original crawl configuration to reproduce that scope.
+
 ## Expectations
 
 Set `agents` under the full rule ID in the options map. Keys match tokens case-insensitively. A child configuration replaces the corresponding parent token regardless of case. Repeating a token with different casing in one file is an error. Each entry replaces one default. The example opts into a training restriction and a separate Google product restriction while disabling one user-fetch check.

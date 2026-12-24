@@ -144,7 +144,6 @@ check. Loops, robots exclusions, failed fetches and uncaptured hops leave
 the final status unknown. A 5xx response does not establish that a page
 is gone. These checks use recorded responses and make no requests.
 
-
 `canonical.redirect` and `canonical.noindex` identify unsuitable canonical targets.
 
 The page declaring a canonical receives `canonical.unavailable` (error) when

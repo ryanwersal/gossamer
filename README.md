@@ -100,6 +100,12 @@ gossamer lint .gossamer/site.db --format html -o .gossamer/report.html
 
 [Reports](docs/report.md) support text, HTML, JSON, CSV and SARIF. Open an HTML report locally to filter issues and expand each group of identical findings to see all sources. Grouping happens after baseline filtering and leaves CI exit status unchanged. Baselines are JSON arrays. Exit status 0 means the configured gate passed, 1 means findings reached the threshold, and 2 means a configuration or execution failure. Set `fail_on` at the top of the TOML file to `error` (default), `warn`, `info` or `never`. The CLI flag `--fail-on` takes precedence for one run.
 
+To review pages with measured activity first, join [offline Google Search Console and Bing data](docs/visibility.md) to the findings. This JSON view keeps periods and metrics separate and preserves the CI gate. Use ordinary `--format json` for baselines.
+
+```sh
+gossamer lint .gossamer/site.db --visibility exports.json --format visibility
+```
+
 ## Control a staging crawl
 
 ```toml
@@ -160,9 +166,13 @@ severity = "warn"
 
 The [internal redirect rule](docs/graph.md#internal-links-to-redirects) warns by default. The example above makes an internal navigation link that redirects fail CI, even when the destination eventually returns 200.
 
+`redirect.broken-target` separately flags a redirect ending at a captured same-origin 404 or 410 as an error, even on a legacy URL supplied through `crawl.seeds`. A missing or unusable Location produces `redirect.invalid-target`. The [publication date check](docs/freshness.md) warns when a sitemap modification date predates a corroborated article publication by more than one day.
+
 Omit `extends` for a standalone file. Inherited paths resolve relative to the configuration file. Tables merge recursively and arrays replace earlier arrays. A rule string such as `"page.large" = "error"` changes only severity, preserving an inherited byte limit. Unknown IDs, invalid levels and options the rule cannot use fail before scanning.
 
-The default `recommended` preset skips repeated heading text, multiple H2s, empty image alternatives, missing image titles and named links without anchor text. Choose `all` for every built-in or `none` for an allowlist. Per-rule severity overrides the preset. The last matching path override for that rule wins. Overrides match the source URL path without its query or the reported local filename. A `*` can span slashes. A disabled plugin stays off. Custom selectors accept `min_count` and `max_count`. To prohibit a selector set `max_count = 0`.
+The default `recommended` preset skips repeated heading text, multiple H2s, empty image alternatives, missing image titles and named links without anchor text. It also leaves [links to canonical aliases](docs/graph.md), [rendered navigation details](docs/render.md) and [Markdown canonical comparisons](docs/markdown.md#canonical-comparison) off until requested.
+
+Choose `all` for every built-in or `none` for an allowlist. Per-rule severity overrides the preset. The last matching path override for that rule wins. Overrides match the source URL path without its query or the reported local filename. A `*` can span slashes. A disabled plugin stays off. Custom selectors accept `min_count` and `max_count`. To prohibit a selector set `max_count = 0`.
 
 Inspect the effective policy without fetching anything. `explain` lists available fields, accepted types, preset membership and the plugin when applicable. Omit `--path` for global settings.
 
@@ -243,10 +253,10 @@ aeo = false
 
 With the plugin enabled, you can audit four areas.
 
-1. Set [per-agent expectations](docs/access.md) independently for search, user fetches, training and product controls. Inspect conflicts in declared content preferences.
+1. Set [per-agent expectations](docs/access.md) independently for search, user fetches, training and product controls. Review policy on parsed pages and in-scope sitemap entries, including URLs blocked by robots.txt.
 2. Review [snippet restrictions and answer content](docs/answers.md), including excluded passages, heading links, article shells and provenance.
 3. Verify [llms.txt structure](docs/geo.md) and [Markdown resources](docs/markdown.md) against crawled targets. These are optional publishing conventions.
-4. Supply [observed answers](docs/citations.md) to catch missing, redirected, broken or unexpected citations in CI. The checker never sends the observations to a provider.
+4. Supply [observed answers](docs/citations.md) to catch missing, redirected, broken or unexpected citations in CI. Set `resolve_redirects = true` under `[rules."citation.wrong-destination"]` to accept a verified redirect to an expected page. The checker never sends the observations to a provider.
 
 ```toml
 [rules."aeo.access".agents]

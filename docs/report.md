@@ -23,6 +23,11 @@ Text, HTML and SARIF use the registry default for an empty severity, then `warn`
 unknown rules. SARIF maps `error`, `warn` and `info` to `error`, `warning` and
 `note`. JSON and CSV preserve the original fields.
 
+The CLI also supports [visibility reports](visibility.md) for `crawl`, `lint`,
+`check` and `diff`. Supply both `--format visibility` and `--visibility FILE`.
+This view needs a separate metrics file and uses `visibility::parse` and
+`Visibility::report`. Keep ordinary JSON as the input to `diff` and `--baseline`.
+
 ## Exploring an HTML report
 
 Run `gossamer lint site.db --format html -o report.html` and open the file
