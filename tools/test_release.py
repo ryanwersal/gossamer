@@ -130,7 +130,7 @@ class Release(unittest.TestCase):
 
     @patch.dict(os.environ, GITHUB_REF="refs/tags/v1.2.3")
     @patch("release.run")
-    def test_publication_requires_matching_tag_and_all_four_archives(self, run):
+    def test_publication_requires_matching_tag_and_checksums_all_five_archives(self, run):
         with tempfile.TemporaryDirectory() as temp, chdir(temp):
             root = Path("target/packages")
             with self.assertRaises(SystemExit):
@@ -138,12 +138,20 @@ class Release(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 release.publish("1.2.3")
             run.assert_not_called()
-            for target in release.TARGETS:
+            targets = ["darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64"]
+            for target in targets:
                 (root / target).mkdir(parents=True)
                 (root / target / "gossamer.tar.gz").write_text(target)
+            with self.assertRaisesRegex(FileNotFoundError, "Gossamer.app.zip"):
+                release.publish("1.2.3")
+            run.assert_not_called()
+            (root / "desktop").mkdir()
+            (root / "desktop/Gossamer.app.zip").write_bytes(b"universal")
             release.publish("1.2.3")
             sums = (root / "SHA256SUMS").read_text().splitlines()
-            self.assertEqual(len(sums), 4)
+            names = [f"gossamer_1.2.3_{target}.tar.gz" for target in targets] + ["Gossamer.app.zip"]
+            self.assertCountEqual([line.split()[1] for line in sums], names)
+            self.assertIn(root / "SHA256SUMS", run.call_args.args)
             for line in sums:
                 digest, name = line.split()
                 self.assertEqual(hashlib.sha256((root / name).read_bytes()).hexdigest(), digest)
@@ -163,3 +171,49 @@ class Release(unittest.TestCase):
         assets[0]["digest"] = None
         with self.assertRaises(SystemExit):
             release.cask_contents(text, "0.1.1", assets)
+
+    @patch("release.clean_main")
+    @patch("release.output")
+    @patch("release.push")
+    def test_tap_validates_both_casks_before_syncing_them_together(self, push, output, clean_main):
+        with tempfile.TemporaryDirectory() as temp, patch("release.TAP", Path(temp)):
+            cli = release.TAP / "Casks/gossamer.rb"
+            desktop = release.TAP / "Casks/gossamer-desktop.rb"
+            cli.parent.mkdir()
+            old = "0" * 64
+            original = f'  version "1.2.2"\n  sha256 arm: "{old}", intel: "{old}"'
+            cli.write_text(original)
+            assets = [
+                {"name": f"gossamer_1.2.3_darwin_{arch}.tar.gz", "digest": "sha256:" + char * 64}
+                for arch, char in [("amd64", "a"), ("arm64", "b")]
+            ]
+            latest = {"tagName": "v1.2.3", "assets": assets}
+            output.return_value = json.dumps(latest)
+            with self.assertRaisesRegex(SystemExit, "Gossamer.app.zip"):
+                release.update_tap("1.2.3")
+            assets.append({"name": "Gossamer.app.zip", "digest": "sha256:bad"})
+            output.return_value = json.dumps(latest)
+            with self.assertRaisesRegex(SystemExit, "Gossamer.app.zip"):
+                release.update_tap("1.2.3")
+            self.assertEqual(cli.read_text(), original)
+            self.assertFalse(desktop.exists())
+            push.assert_not_called()
+
+            assets[-1]["digest"] = "sha256:" + "c" * 64
+            output.return_value = json.dumps(latest)
+            release.update_tap("1.2.3")
+            self.assertIn('version "1.2.3"', cli.read_text())
+            app = desktop.read_text()
+            for line in [
+                'cask "gossamer-desktop" do', 'version "1.2.3"', 'sha256 "' + "c" * 64 + '"',
+                'url "https://github.com/ryanwersal/gossamer/releases/download/v#{version}/Gossamer.app.zip"',
+                'name "Gossamer Desktop"', 'homepage "https://github.com/ryanwersal/gossamer"',
+                'depends_on cask: "ryanwersal/tools/gossamer"', 'depends_on macos: :sonoma',
+                'app "Gossamer.app"', 'uninstall quit: "io.github.ryanwersal.gossamer"',
+            ]:
+                self.assertIn(line, app)
+            self.assertNotRegex(app, "quarantine|postflight|sudo|zap")
+            release.update_tap("1.2.3")
+            push.assert_called_once_with(
+                release.TAP, "Update Gossamer to 1.2.3", "Casks/gossamer.rb", "Casks/gossamer-desktop.rb",
+            )

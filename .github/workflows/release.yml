@@ -40,6 +40,14 @@ jobs:
           name: darwin_arm64
           path: target/aarch64-apple-darwin/gossamer.tar.gz
           if-no-files-found: error
+      - if: matrix.target == 'darwin_amd64'
+        run: mise run package:desktop
+      - if: matrix.target == 'darwin_amd64'
+        uses: actions/upload-artifact@v6
+        with:
+          name: desktop
+          path: target/Gossamer.app.zip
+          if-no-files-found: error
 
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')

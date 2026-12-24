@@ -1,4 +1,4 @@
-"""Release Gossamer from a clean JJ workspace, then sync its Homebrew cask."""
+"""Release Gossamer from a clean JJ workspace, then sync its Homebrew casks."""
 
 import hashlib
 import json
@@ -12,6 +12,7 @@ import tomllib
 from pathlib import Path
 
 REPO = "ryanwersal/gossamer"
+DESKTOP = "Gossamer.app.zip"
 TAP = Path(os.getenv("GOSSAMER_TAP", "../gossamer-tap")).resolve()
 TARGETS = {
     "darwin_amd64": "x86_64",
@@ -195,16 +196,21 @@ def publish(version):
     if os.getenv("GITHUB_REF") != f"refs/tags/{tag}":
         sys.exit(f"Expected a release build for {tag}")
     root = Path("target/packages")
-    archives = []
-    checksums = []
-    for target in TARGETS:
-        archive = root / f"gossamer_{version}_{target}.tar.gz"
-        (root / target / "gossamer.tar.gz").rename(archive)
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-        checksums.append(f"{digest}  {archive.name}\n")
-        archives.append(archive)
+    packages = {
+        root / target / "gossamer.tar.gz": root / f"gossamer_{version}_{target}.tar.gz"
+        for target in TARGETS
+    }
+    packages[root / "desktop" / DESKTOP] = root / DESKTOP
+    for source in packages:
+        if not source.is_file():
+            raise FileNotFoundError(source)
+    archives = [source.rename(destination) for source, destination in packages.items()]
     sums = root / "SHA256SUMS"
-    sums.write_text("".join(checksums))
+    with sums.open("w") as manifest:
+        for archive in archives:
+            with archive.open("rb") as file:
+                digest = hashlib.file_digest(file, "sha256").hexdigest()
+            manifest.write(f"{digest}  {archive.name}\n")
     notes = Path(f"docs/releases/{version}.md")
     flags = ["--notes-file", notes] if notes.exists() else ["--generate-notes"]
     run(
@@ -213,13 +219,17 @@ def publish(version):
     )
 
 
+def release_checksum(assets, name):
+    digest = next((asset.get("digest") for asset in assets if asset["name"] == name), None)
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest or ""):
+        sys.exit(f"Invalid release digest for {name}")
+    return digest.removeprefix("sha256:")
+
+
 def cask_contents(text, version, assets):
-    digests = {asset["name"]: asset["digest"] for asset in assets}
     for arch, key in (("arm64", "arm"), ("amd64", "intel")):
-        digest = digests.get(f"gossamer_{version}_darwin_{arch}.tar.gz")
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest or ""):
-            sys.exit(f"Invalid release digest for {arch}")
-        text, count = re.subn(rf'({key}:\s+")[0-9a-f]{{64}}"', rf'\g<1>{digest[7:]}"', text)
+        checksum = release_checksum(assets, f"gossamer_{version}_darwin_{arch}.tar.gz")
+        text, count = re.subn(rf'({key}:\s+")[0-9a-f]{{64}}"', rf'\g<1>{checksum}"', text)
         if count != 1:
             sys.exit(f"Expected exactly one {key} checksum in the cask")
     text, count = re.subn(r'  version "[^"]+"', f'  version "{version}"', text)
@@ -228,18 +238,42 @@ def cask_contents(text, version, assets):
     return text
 
 
+def desktop_cask(version, assets):
+    checksum = release_checksum(assets, DESKTOP)
+    return f'''cask "gossamer-desktop" do
+  version "{version}"
+  sha256 "{checksum}"
+
+  url "https://github.com/{REPO}/releases/download/v#{{version}}/{DESKTOP}"
+  name "Gossamer Desktop"
+  desc "Desktop interface for the Gossamer SEO linter and link checker"
+  homepage "https://github.com/{REPO}"
+
+  depends_on cask: "ryanwersal/tools/gossamer"
+  depends_on macos: :sonoma
+
+  app "Gossamer.app"
+
+  uninstall quit: "io.github.ryanwersal.gossamer"
+end
+'''
+
+
 def update_tap(version):
     clean_main(TAP, "ryanwersal/homebrew-tools")
     latest = json.loads(output("gh", "release", "view", "-R", REPO, "--json", "tagName,assets"))
     if latest["tagName"] != f"v{version}":
         sys.exit(f"Latest published release must be v{version}")
-    file = "Casks/gossamer.rb"
-    path = TAP / file
-    text = path.read_text()
-    updated = cask_contents(text, version, latest["assets"])
-    if text != updated:
-        path.write_text(updated)
-        push(TAP, f"Update Gossamer to {version}", file)
+    cli = "Casks/gossamer.rb"
+    desktop = "Casks/gossamer-desktop.rb"
+    assets = latest["assets"]
+    text = (TAP / cli).read_text()
+    updated = cask_contents(text, version, assets)
+    app = desktop_cask(version, assets)
+    if text != updated or not (TAP / desktop).exists() or (TAP / desktop).read_text() != app:
+        (TAP / cli).write_text(updated)
+        (TAP / desktop).write_text(app)
+        push(TAP, f"Update Gossamer to {version}", cli, desktop)
 
 
 if __name__ == "__main__":
