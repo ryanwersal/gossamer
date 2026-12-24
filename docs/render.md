@@ -45,6 +45,26 @@ and invalid selectors produce `render.failed`. Both findings survive replay.
 noindex state, body content and navigation destinations. Reordered links
 and newly loaded scripts alone do not count as navigation changes.
 
+To review individual navigation changes, enable either or both optional rules.
+
+```toml
+[rules]
+"render.link-added" = "info"
+"render.link-removed" = "info"
+```
+
+Each finding names the source page and one same-origin destination. An added
+destination appears only in the captured DOM. A removed destination appears
+only in the original HTML. Repeated links and fragment variants count once.
+Queries remain distinct. Self-links, external links and resources are excluded.
+
+The comparison uses successful captures, including saved DOMs during replay.
+It skips failed or inconclusive renders and captures with neither words nor
+navigation links. Configure a readiness selector for pages that hydrate slowly.
+These observations describe one page at capture time. They do not establish
+whether a destination is reachable elsewhere. The rules make no extra requests
+and leave the combined crawl graph unchanged.
+
 Library callers can use `render::render_when(&url, timeout_secs, Some(selector), fetch)`.
 After a successful navigation commit, a deadline reached while waiting for
 blocking resources or the selector returns `Ok(None)`. Keep the raw HTML in

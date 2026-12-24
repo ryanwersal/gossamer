@@ -50,6 +50,10 @@ async fn an_unmet_readiness_condition_survives_offline_lint() -> anyhow::Result<
 }
 
 async fn replay(raw: &str, dom: &str) -> anyhow::Result<Audit> {
+    replay_with(Config::default(), raw, dom).await
+}
+
+async fn replay_with(config: Config, raw: &str, dom: &str) -> anyhow::Result<Audit> {
     let root = Url::parse("https://example.test/")?;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("site.db");
@@ -68,7 +72,7 @@ async fn replay(raw: &str, dom: &str) -> anyhow::Result<Audit> {
         db.save(&root.join(slug)?, &html(&format!("<h1>{slug}</h1>")), None)?;
     }
     db.finish(None, "", &[])?;
-    let (crawl, _, links, policy) = Config::default().compile(&engine::rules())?;
+    let (crawl, _, links, policy) = config.compile(&engine::rules())?;
     let mut audit = Audit::replay(&path, &crawl, &policy)?;
     audit.finish(&policy, &links).await?;
     Ok(audit)
@@ -86,6 +90,12 @@ async fn replay_detects_equal_count_link_changes_and_keeps_both_routes() -> anyh
     )
     .await?;
     assert_eq!(audit.rendered, 1);
+    assert!(
+        !audit
+            .findings
+            .iter()
+            .any(|f| f.rule.starts_with("render.link-"))
+    );
     let page = audit.site.responses[&audit.root].page.as_ref().unwrap();
     assert_eq!(page.title, "Handbook");
     let change = audit
@@ -166,8 +176,9 @@ async fn removing_noindex_in_the_dom_preserves_the_raw_warning() -> anyhow::Resu
 
 #[tokio::test]
 async fn replay_keeps_readable_html_when_hydration_leaves_an_empty_body() -> anyhow::Result<()> {
-    let audit = replay(
-        "<title>Help</title><main><h1>Getting started</h1><p>Open the guide.</p></main>",
+    let audit = replay_with(
+        toml::from_str("[rules]\n'render.link-removed' = 'info'")?,
+        "<title>Help</title><main><h1>Getting started</h1><a href='/guide'>Open the guide</a></main>",
         "<title>Loading</title><main></main>",
     )
     .await?;
@@ -178,7 +189,64 @@ async fn replay_keeps_readable_html_when_hydration_leaves_an_empty_body() -> any
             .iter()
             .any(|f| f.rule == "render.changed" && f.url == audit.root.as_str())
     );
+    assert!(
+        !audit
+            .findings
+            .iter()
+            .any(|f| f.rule == "render.link-removed")
+    );
     assert_eq!(page.title, "Help");
     assert_eq!(page.h1, "Getting started");
+    Ok(())
+}
+
+#[tokio::test]
+async fn optional_render_review_reports_distinct_internal_destinations() -> anyhow::Result<()> {
+    let audit = replay_with(
+        toml::from_str("[rules]\npreset = 'all'")?,
+        r##"<a href="/help#one">Help</a><a href="/help#two">Help again</a>
+            <a href="/about#top">About</a><a href="#local">Local</a>
+            <a href="https://other.test/">Other</a><script src="/old.js"></script>"##,
+        r#"<h1>Guide</h1><a href="/about#end">About</a>
+           <a href="/guide?part=1#intro">Intro</a><a href="/guide?part=1">Intro again</a>
+           <a href="/guide?part=2">Next</a><a href="https://user@example.test/private">Private</a>
+           <link rel="canonical" href="/canonical"><script src="/client.js"></script>"#,
+    )
+    .await?;
+    let changes: Vec<_> = audit
+        .findings
+        .iter()
+        .filter(|f| f.rule.starts_with("render.link-"))
+        .map(|f| {
+            assert_eq!(f.url, audit.root.as_str());
+            assert_eq!(f.severity, "info");
+            (f.rule.as_str(), f.evidence.as_str())
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            ("render.link-added", "https://example.test/guide?part=1"),
+            ("render.link-added", "https://example.test/guide?part=2"),
+            ("render.link-removed", "https://example.test/help"),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn image_only_navigation_is_still_a_rendered_destination() -> anyhow::Result<()> {
+    let audit = replay_with(
+        toml::from_str("[rules]\n'render.link-added' = 'info'")?,
+        "<main>Loading the guide</main>",
+        r#"<a href="/guide"><img src="/icon.png"></a>"#,
+    )
+    .await?;
+    assert!(
+        audit
+            .findings
+            .iter()
+            .any(|f| f.rule == "render.link-added" && f.evidence == "https://example.test/guide")
+    );
     Ok(())
 }

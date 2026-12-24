@@ -58,6 +58,18 @@ pub const RULES: &[Rule] = &[
         "warn",
         "JavaScript changes search-visible content",
     ),
+    Rule::new(
+        "render.link-added",
+        "info",
+        "Internal navigation destination appears only in the rendered DOM",
+    )
+    .optional(),
+    Rule::new(
+        "render.link-removed",
+        "info",
+        "Internal navigation destination appears only in the original HTML",
+    )
+    .optional(),
 ];
 
 pub fn rules() -> Vec<Rule> {
@@ -196,7 +208,30 @@ impl Analysis {
                 .map(|l| &l.url)
                 .collect()
         }
+        fn internal<'a>(source: &Url, links: HashSet<&'a Url>) -> BTreeSet<&'a str> {
+            let origin = source.origin();
+            links
+                .into_iter()
+                .filter(|link| http::safe(link) && link.origin() == origin)
+                .map(|link| &link[..url::Position::AfterQuery])
+                .filter(|target| *target != &source[..url::Position::AfterQuery])
+                .collect()
+        }
         if let (Some(raw), Some(dom)) = (&self.response.page, &other.response.page) {
+            let before = navigation(raw);
+            let after = navigation(dom);
+            let links_changed = before != after;
+            if links_changed && (dom.words > 0 || !after.is_empty()) {
+                let before = internal(url, before);
+                let after = internal(url, after);
+                for (rule, targets) in [
+                    ("render.link-added", after.difference(&before)),
+                    ("render.link-removed", before.difference(&after)),
+                ] {
+                    self.issues
+                        .extend(targets.map(|target| Finding::new(url, rule, target)));
+                }
+            }
             let mut changes = vec![];
             for (name, changed) in [
                 ("title", raw.title != dom.title),
@@ -205,7 +240,7 @@ impl Analysis {
                 ("canonical", raw.canonical != dom.canonical),
                 ("noindex", raw.noindex != dom.noindex),
                 ("body", raw.content_hash != dom.content_hash),
-                ("links", navigation(raw) != navigation(dom)),
+                ("links", links_changed),
             ] {
                 if changed {
                     changes.push(name)
