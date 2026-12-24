@@ -99,7 +99,8 @@ impl Config {
             sources.push(path.to_owned());
             let text = std::fs::read_to_string(path)
                 .with_context(|| format!("reading {}", path.display()))?;
-            let mut table: toml::Table = toml::from_str(&text)?;
+            let mut table: toml::Table =
+                toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
             // A severity string overrides only that field, even across extends.
             if let Some(rules) = table.get_mut("rules").and_then(toml::Value::as_table_mut) {
                 // Token keys must agree before merging parent and child tables.
