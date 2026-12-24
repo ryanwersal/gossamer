@@ -16,6 +16,12 @@ pub const RULES: &[Rule] = &[
         "Advertised Markdown export returned a different format",
     ),
     Rule::new(
+        "markdown.canonical-mismatch",
+        "info",
+        "Markdown export and its referring HTML page declare different canonical URLs",
+    )
+    .optional(),
+    Rule::new(
         "markdown.html-fallback",
         "error",
         "Markdown endpoint returned an HTML document",
@@ -117,6 +123,92 @@ pub(crate) fn check_alternates(
                     .map(|source| Finding::new(source, rule, &evidence)),
             );
             break;
+        }
+    }
+    findings
+}
+
+fn mapped(source: &Url, target: &Url, production: Option<&Url>) -> Url {
+    if production.is_some_and(|p| p.origin() == target.origin()) {
+        let mut url = source.clone();
+        url.set_path(target.path());
+        url.set_query(target.query());
+        url.set_fragment(target.fragment());
+        url
+    } else {
+        target.clone()
+    }
+}
+
+pub(crate) fn check_canonicals(
+    site: &Site,
+    documents: &BTreeMap<Url, String>,
+    production: Option<&Url>,
+) -> Vec<Finding> {
+    use crate::meta::header_canonical;
+
+    let mut findings = Vec::new();
+    for (source, response) in &site.responses {
+        let Some(page) = &response.page else { continue };
+        if response.status != 200 || response.error.is_some() {
+            continue;
+        }
+        let map = |url: &Url| mapped(source, url, production);
+        let targets: BTreeSet<_> = page
+            .links
+            .iter()
+            .filter(|l| l.kind == "markdown-alternate" && http::safe(&l.url))
+            .map(|l| {
+                let mut target = map(&l.url);
+                target.set_fragment(None);
+                target
+            })
+            .filter(|u| u != source && u.origin() == source.origin())
+            .collect();
+        if targets.is_empty() {
+            continue;
+        }
+
+        let Ok(header) = header_canonical(source, response) else {
+            continue;
+        };
+        let Some(canonical) = page.canonical.as_ref().or(header.as_ref()) else {
+            continue;
+        };
+        let expected = map(canonical);
+        if !http::safe(canonical)
+            || canonical.fragment().is_some()
+            || header.as_ref().is_some_and(|u| map(u) != expected)
+            || page
+                .links
+                .iter()
+                .any(|l| l.kind == "canonical" && (!http::safe(&l.url) || map(&l.url) != expected))
+        {
+            continue;
+        }
+        for target in targets {
+            let (Some(export), Some(body)) = (site.responses.get(&target), documents.get(&target))
+            else {
+                continue;
+            };
+            let body = body.trim_start_matches('\u{feff}');
+            if export.status != 200
+                || export.error.is_some()
+                || !compatible(export)
+                || body.trim().is_empty()
+                || fallback(body)
+            {
+                continue;
+            }
+            if let Ok(Some(declared)) = header_canonical(&target, export)
+                && map(&declared) != expected
+            {
+                findings.push(Finding::new(
+                    source,
+                    "markdown.canonical-mismatch",
+                    format!("{target} declares {declared}, HTML declares {canonical}"),
+                ));
+            }
         }
     }
     findings
@@ -308,14 +400,8 @@ fn check_index(
 ) {
     let mut seen = BTreeSet::new();
     for link in destinations(url, doc) {
-        let mut key = link.url.clone();
+        let mut key = mapped(url, &link.url, production);
         key.set_fragment(None);
-        if production.is_some_and(|p| p.origin() == key.origin()) {
-            key = url.clone();
-            key.set_path(link.url.path());
-            key.set_query(link.url.query());
-            key.set_fragment(None);
-        }
         if !seen.insert(key.clone()) {
             continue;
         }
@@ -567,6 +653,118 @@ mod tests {
         assert!(rules("doc.md", body).is_empty());
         assert_eq!(links(&page("doc.md"), body).len(), 1);
         assert!(rules("doc.md", "# Diagram\n\n![Architecture](diagram.svg)").is_empty());
+    }
+
+    fn pair(html: &str, header: &str) -> Site {
+        let source = page("alias");
+        let (parsed, _) =
+            crate::page::analyze(&source, &Html::parse_document(html), &Options::new());
+        let mut site = Site::default();
+        site.responses.insert(
+            source,
+            Response {
+                status: 200,
+                page: Some(parsed),
+                ..Response::default()
+            },
+        );
+        site.responses.insert(
+            page("guide.md?q=1"),
+            Response {
+                status: 200,
+                headers: BTreeMap::from([
+                    ("link".into(), header.into()),
+                    ("content-type".into(), "text/markdown".into()),
+                ]),
+                ..Response::default()
+            },
+        );
+        site
+    }
+
+    const GUIDE: &str = r#"<link rel="canonical" href="/guide/">
+        <link rel="alternate" type="text/markdown" href="/guide.md?q=1#intro">"#;
+
+    #[test]
+    fn canonical_comparison_uses_captured_exports_and_declared_html_aliases() {
+        let docs = BTreeMap::from([(page("guide.md?q=1"), "# Guide".into())]);
+        let site = pair(GUIDE, r#"<guide/>; rel="Canonical""#);
+        assert!(check_canonicals(&site, &docs, None).is_empty());
+
+        let html =
+            format!(r#"{GUIDE}<link rel="alternate" type="text/markdown" href="/guide.md?q=1">"#)
+                .replace("/guide.md", "https://live.test/guide.md");
+        let site = pair(
+            &html,
+            r#"</other,a>; title="Doc, page"; rel="canonical", </fr>; rel=alternate"#,
+        );
+        let production = page("https://live.test/");
+        let findings = check_canonicals(&site, &docs, Some(&production));
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].rule, "markdown.canonical-mismatch");
+        assert_eq!(findings[0].url, page("alias").as_str());
+        assert!(findings[0].evidence.contains("/other,a"));
+        assert!(findings[0].evidence.contains("/guide/"));
+
+        let site = pair(&html, "<https://live.test/guide/>; rel=canonical");
+        assert!(check_canonicals(&site, &docs, Some(&production)).is_empty());
+    }
+
+    #[test]
+    fn canonical_comparison_requires_unambiguous_evidence() {
+        let docs = BTreeMap::from([(page("guide.md?q=1"), "# Guide".into())]);
+        for header in [
+            "",
+            "</other>; rel=alternate",
+            "</other>; rel=canonical, </x>; rel=canonical",
+            "</other>; rel=canonical; rel=canonical",
+            r#"</other>; rel=""canonical"""#,
+            r#"</other>; rel=canonical; title="a"b""#,
+            "<bad%XX>; rel=canonical",
+            "</other>; rel=\"canonical",
+            "</other>; rel=canonical; anchor=\"/x\"",
+            "<https://user@example.org/>; rel=canonical",
+            "<bad path>; rel=canonical",
+            "<javascript:void(0)>; rel=canonical",
+        ] {
+            assert!(
+                check_canonicals(&pair(GUIDE, header), &docs, None).is_empty(),
+                "{header}"
+            );
+        }
+        let header = "</other>; rel=canonical";
+        for html in [
+            GUIDE.replace("canonical", "help"),
+            GUIDE.replace("text/markdown", "text/plain"),
+            format!("{GUIDE}<link rel=canonical href='/second'>"),
+        ] {
+            assert!(check_canonicals(&pair(&html, header), &docs, None).is_empty());
+        }
+        let mut site = pair(&GUIDE.replace("canonical", "help"), header);
+        site.responses
+            .get_mut(&page("alias"))
+            .unwrap()
+            .headers
+            .insert("link".into(), "</guide/>; rel=canonical".into());
+        assert_eq!(check_canonicals(&site, &docs, None).len(), 1);
+
+        let mut site = pair(GUIDE, header);
+        let export = page("guide.md?q=1");
+        site.responses.get_mut(&export).unwrap().status = 404;
+        assert!(check_canonicals(&site, &docs, None).is_empty());
+        site.responses.get_mut(&export).unwrap().status = 200;
+        site.responses.get_mut(&export).unwrap().error = Some("truncated".into());
+        assert!(check_canonicals(&site, &docs, None).is_empty());
+        site.responses.get_mut(&export).unwrap().error = None;
+        assert!(check_canonicals(&site, &BTreeMap::new(), None).is_empty());
+        let fallback = BTreeMap::from([(page("guide.md?q=1"), "<html>error".into())]);
+        assert!(check_canonicals(&site, &fallback, None).is_empty());
+        site.responses
+            .get_mut(&page("alias"))
+            .unwrap()
+            .headers
+            .insert("link".into(), "</second>; rel=canonical".into());
+        assert!(check_canonicals(&site, &docs, None).is_empty());
     }
 
     #[test]

@@ -40,6 +40,9 @@ pub(crate) fn analyze(
     let robots = robots_available.then_some(scope.robots.as_str());
     let mut findings = access::analyze_scoped(root, robots, site, options, |u| scope.matches(u));
     let production = scope.production.as_ref();
+    if !documents.is_empty() {
+        findings.extend(markdown::check_canonicals(site, documents, production));
+    }
     let index = root.join("/llms.txt")?;
     let checked = site.responses.contains_key(&index);
     let body = documents.get(&index).map(String::as_str);

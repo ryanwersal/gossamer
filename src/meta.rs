@@ -714,36 +714,85 @@ fn link_parts(value: &str, separator: char) -> impl Iterator<Item = &str> {
     })
 }
 
-fn header_links(a: &mut Audit, links: &mut Links, value: &str) {
-    for entry in link_parts(value, ',') {
-        let Some((href, params)) = entry
-            .trim()
-            .strip_prefix('<')
-            .and_then(|s| s.split_once('>'))
-        else {
-            continue;
-        };
-        let mut rel = "";
+struct HeaderLink<'a> {
+    href: &'a str,
+    rel: &'a str,
+    languages: Vec<&'a str>,
+    valid: bool,
+}
+
+fn header_links(value: &str) -> impl Iterator<Item = Option<HeaderLink<'_>>> {
+    static PARAM: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"^[!#$%&'*+.^_`|~0-9A-Za-z-]+\s*=\s*([!#$%&'*+.^_`|~0-9A-Za-z-]+|"(?:[^"\\]|\\.)*")$"#)
+            .expect("valid Link parameter")
+    });
+    link_parts(value, ',').map(|entry| {
+        let (href, params) = entry.trim().strip_prefix('<')?.split_once('>')?;
+        let mut rel = None;
         let mut languages = Vec::new();
-        for (k, v) in link_parts(params, ';').filter_map(|p| p.split_once('=')) {
+        let mut valid = params.trim_start().starts_with(';');
+        for param in link_parts(params, ';')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            valid &= PARAM.is_match(param);
+            let Some((k, v)) = param.split_once('=') else {
+                continue;
+            };
             let v = v.trim().trim_matches('"');
             match k.trim().to_ascii_lowercase().as_str() {
-                "rel" => rel = v,
+                "rel" => valid &= rel.replace(v).is_none(),
                 "hreflang" => languages.push(v),
+                // An anchor changes the context of the link.
+                "anchor" => valid = false,
                 _ => {}
             }
         }
-        let base = a.url;
-        links.add(a, base, href, rel, languages.first().copied(), false);
-        for &lang in languages.iter().skip(1) {
-            if rel
-                .split_ascii_whitespace()
-                .any(|r| r.eq_ignore_ascii_case("alternate"))
-            {
-                links.add(a, base, href, "alternate", Some(lang), false);
-            }
+        Some(HeaderLink {
+            href,
+            rel: rel.unwrap_or_default(),
+            languages,
+            valid,
+        })
+    })
+}
+
+// Existing metadata checks tolerate broken entries. Cross-format comparisons
+// require every declaration to be parseable and at most one canonical.
+pub(crate) fn header_canonical(url: &Url, response: &Response) -> Result<Option<Url>, ()> {
+    let Some(value) = response.headers.get("link") else {
+        return Ok(None);
+    };
+    let mut canonical = None;
+    for entry in header_links(value) {
+        let link = entry.ok_or(())?;
+        if !link.valid || link.rel.is_empty() {
+            return Err(());
         }
+        if !link
+            .rel
+            .split_ascii_whitespace()
+            .any(|r| r.eq_ignore_ascii_case("canonical"))
+        {
+            continue;
+        }
+        let invalid = std::cell::Cell::new(false);
+        let target = Url::options()
+            .base_url(Some(url))
+            .syntax_violation_callback(Some(&|_| invalid.set(true)))
+            .parse(link.href)
+            .map_err(|_| ())?;
+        if canonical.is_some()
+            || invalid.get()
+            || link.href.is_empty()
+            || !crate::http::safe(&target)
+            || target.fragment().is_some()
+        {
+            return Err(());
+        }
+        canonical = Some(target);
     }
+    Ok(canonical)
 }
 
 #[derive(Default)]
@@ -1115,7 +1164,23 @@ pub(crate) fn analyze_page(
     let mut links = Links::default();
     let mut robots = Robots::default();
     if let Some(value) = response.headers.get("link") {
-        header_links(&mut a, &mut links, value);
+        for HeaderLink {
+            href,
+            rel,
+            languages,
+            ..
+        } in header_links(value).flatten()
+        {
+            links.add(&mut a, url, href, rel, languages.first().copied(), false);
+            for &lang in languages.iter().skip(1) {
+                if rel
+                    .split_ascii_whitespace()
+                    .any(|r| r.eq_ignore_ascii_case("alternate"))
+                {
+                    links.add(&mut a, url, href, "alternate", Some(lang), false);
+                }
+            }
+        }
     }
     if let Some(value) = response.headers.get("x-robots-tag") {
         for line in value.split('\n') {

@@ -32,6 +32,25 @@ blocked, incomplete and uncaptured responses supply no proof of a broken
 export. Use the same configuration for `lint` to recheck captured evidence
 offline. The request type is recorded in new snapshots.
 
+## Canonical comparison
+
+Enable this optional AEO rule to compare captured exports with their referring
+HTML pages.
+
+```toml
+[rules]
+"markdown.canonical-mismatch" = "info"
+```
+
+The check requires a typed Markdown alternate and a captured HTTP 200 Markdown
+body at that URL. An ordinary crawl of a linked `.md` file also qualifies.
+The export must declare a single canonical in its HTTP `Link` header.
+The HTML page can declare its canonical in the document head or an HTTP
+`Link` header, including a canonical pointing to another page. Production
+origins map to the crawl origin on previews. The check skips unavailable
+exports, HTML fallbacks and ambiguous declarations. It makes no requests
+and does not follow redirects.
+
 ## Content checks
 
 The AEO plugin discovers HTTP(S) links and images in Markdown, including
