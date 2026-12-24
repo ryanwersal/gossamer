@@ -1,0 +1,143 @@
+["http.failure"]
+why = "The request failed before Gossamer could inspect the resource."
+fix = "Check the reported error and retry the URL from the crawl environment."
+source = "Google · Network and DNS errors"
+url = "https://developers.google.com/crawling/docs/troubleshooting/dns-network-errors"
+
+["http.incomplete"]
+why = "Gossamer received a success status but could not check the full response body."
+fix = "Check for an interrupted transfer or raise max_bytes for an intentionally large response."
+source = "IETF · RFC 9112 on incomplete messages"
+url = "https://www.rfc-editor.org/rfc/rfc9112.html#section-8"
+
+["http.error"]
+why = "An HTTP error can prevent visitors and crawlers from reaching the intended content."
+fix = "Restore the resource or update links that still point to a retired URL."
+source = "Google · HTTP status codes"
+url = "https://developers.google.com/crawling/docs/troubleshooting/http-status-codes"
+
+["http.redirect"]
+why = "Following a redirect adds a request before the visitor reaches the destination."
+fix = "Point internal links directly to the final URL when the move is permanent."
+source = "Google Search Central · Redirects"
+url = "https://developers.google.com/search/docs/crawling-indexing/301-redirects"
+
+["sitemap.non-html"]
+why = "A listed URL served no HTML page, though files such as PDFs can be valid search targets."
+fix = "Keep intentional file entries and check the content type of any expected HTML page."
+source = "Google Search Central · Indexable file types"
+url = "https://developers.google.com/search/docs/crawling-indexing/indexable-file-types"
+
+["crawl.limit"]
+why = "Gossamer reached max_urls with eligible URLs still unchecked."
+fix = "Narrow the crawl scope or raise max_urls to cover the remaining URLs."
+source = "Screaming Frog · Crawl limits"
+url = "https://www.screamingfrog.co.uk/seo-spider/user-guide/configuration/"
+
+["render.failed"]
+why = "Gossamer kept the original HTML, so changes made by JavaScript remain unchecked."
+fix = "Resolve the reported browser, navigation or selector error and retry this page."
+source = "Google Search Central · JavaScript troubleshooting"
+url = "https://developers.google.com/search/docs/crawling-indexing/javascript/fix-search-javascript"
+
+["render.inconclusive"]
+why = "The readiness deadline expired before Gossamer could confirm the requested page state."
+fix = "Check that render_ready matches an element present after loading, even if hidden."
+source = "Playwright · Waiting for a selector"
+url = "https://playwright.dev/docs/api/class-page#page-wait-for-selector"
+
+["sitemap.production-canonical"]
+why = "The listed page points crawlers to its production URL, which may be intentional on a preview."
+fix = "Verify that production_origin maps the preview to the intended public URL."
+source = "Google Search Central · Canonical URLs and sitemaps"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["render.limit"]
+why = "The render budget left this page unchecked for JavaScript changes."
+fix = "Set render_limit high enough to cover the pages you need, allowing for failed attempts."
+source = "Screaming Frog · JavaScript crawling"
+url = "https://www.screamingfrog.co.uk/seo-spider/tutorials/crawl-javascript-seo/"
+
+["render.changed"]
+why = "Crawlers that run JavaScript may see different content, metadata or links."
+fix = "Compare the reported fields in the original HTML and rendered page for unintended changes."
+source = "Google Search Central · JavaScript rendering"
+url = "https://developers.google.com/search/docs/crawling-indexing/javascript/javascript-seo-basics"
+
+["render.link-added"]
+why = "Crawlers that skip JavaScript can miss this internal destination on the source page."
+fix = "Use an anchor with an href in the original HTML if this route matters for discovery."
+source = "Screaming Frog · JavaScript-only links"
+url = "https://www.screamingfrog.co.uk/seo-spider/tutorials/crawl-javascript-seo/"
+
+["render.link-removed"]
+why = "A link in the original HTML disappeared from the captured page, so visitors may lose that route."
+fix = "Check the loaded navigation and restore the link if its removal was unintended."
+source = "Screaming Frog · Comparing raw and rendered HTML"
+url = "https://www.screamingfrog.co.uk/seo-spider/tutorials/crawl-javascript-seo/"
+
+["render.no-raw-inlinks"]
+why = "No other captured page linked here in its original HTML, so discovery may depend on JavaScript."
+fix = "If this page needs a direct route, add a link from another page’s original HTML."
+source = "Google Search Central · Internal links"
+url = "https://developers.google.com/search/docs/crawling-indexing/links-crawlable"
+
+["robots.unavailable"]
+why = "Without a readable robots.txt, Gossamer cannot verify the site's crawl restrictions."
+fix = "Serve robots.txt at the site root or confirm that a missing file is intentional."
+source = "Google · robots.txt status handling"
+url = "https://developers.google.com/crawling/docs/robots-txt/robots-txt-spec"
+
+["robots.blocked"]
+why = "The site's robots.txt rules kept this crawler from checking the URL."
+fix = "Review the matching rule for this user agent and keep deliberate exclusions."
+source = "Google Search Central · robots.txt and crawl access"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots/intro"
+
+["sitemap.unavailable"]
+why = "Gossamer could not read this sitemap, so URLs listed only there may be missing from the crawl."
+fix = "Verify that the sitemap URL returns a complete HTTP 200 response to the crawler."
+source = "Google Search Console · Sitemap fetch errors"
+url = "https://support.google.com/webmasters/answer/7451001?hl=en"
+
+["sitemap.invalid"]
+why = "Invalid XML or unusable locations can leave sitemap URLs undiscovered."
+fix = "Validate the XML and use absolute HTTP or HTTPS locations without credentials."
+source = "Sitemaps.org · Sitemap protocol"
+url = "https://www.sitemaps.org/protocol.html"
+
+["sitemap.external"]
+why = "Gossamer skips other origins even when a cross-site sitemap is intentional."
+fix = "Verify the listed origin and set production_origin for a matching preview site."
+source = "Google Search Central · Cross-site sitemaps"
+url = "https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap"
+
+["content.soft-404"]
+why = "A not-found message in the title or first H1 may signal an error despite a success status."
+fix = "Return HTTP 404 or 410 if the page is gone and has no replacement."
+source = "Google Search Central · Soft 404 errors"
+url = "https://developers.google.com/search/docs/crawling-indexing/troubleshoot-crawling-errors"
+
+["page.large"]
+why = "A large HTML response can delay parsing on slower devices."
+fix = "Trim redundant markup or adjust Gossamer's HTML budget (default 2,000,000 bytes)."
+source = "web.dev · Performance budgets"
+url = "https://web.dev/articles/performance-budgets-101"
+
+["image.large"]
+why = "Large images can delay display and use extra mobile data."
+fix = "Resize the image to fit its display size and byte budget (default 100,000 bytes)."
+source = "web.dev · Image dimensions"
+url = "https://web.dev/articles/serve-images-with-correct-dimensions"
+
+["asset.heavy"]
+why = "A single large asset can delay loading even when other requests are small."
+fix = "Optimize the file or adjust Gossamer's per-asset budget (default 1,000,000 bytes)."
+source = "webpack · Individual asset size limits"
+url = "https://webpack.js.org/configuration/performance/"
+
+["http.slow"]
+why = "Slow requests delay the crawl, and Gossamer includes pacing and retries in its timing."
+fix = "Compare the timing breakdown with your request budget (default 3,000 ms)."
+source = "Chrome DevTools · Request timing"
+url = "https://developer.chrome.com/docs/devtools/network/reference"

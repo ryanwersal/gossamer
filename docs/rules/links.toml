@@ -1,0 +1,203 @@
+["links.broken"]
+why = "A failed request or redirect chain can leave visitors without the linked content."
+fix = "Follow the reported URL and repair the failing hop or update the link."
+source = "Google Search Central · HTTP status codes and redirects"
+url = "https://developers.google.com/crawling/docs/troubleshooting/http-status-codes"
+
+["links.external-4xx"]
+why = "The external server rejected the request, so readers may hit an error page."
+fix = "Verify the final address and replace obsolete links with a working destination."
+source = "IETF · HTTP client errors"
+url = "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5"
+
+["links.external-5xx"]
+why = "The external server failed to serve the destination, possibly only temporarily."
+fix = "Recheck later and replace the link if the failure persists."
+source = "IETF · HTTP server errors"
+url = "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.6"
+
+["links.missing-fragment"]
+why = "Visitors may land at the top of the page instead of the intended section."
+fix = "Match the decoded fragment to the exact ID or named anchor on the final page."
+source = "WHATWG · HTML fragment navigation"
+url = "https://html.spec.whatwg.org/multipage/browsing-the-web.html"
+
+["links.blocked"]
+why = "An access restriction or safety check prevented verification even though the link may work for readers."
+fix = "Check access and redirect safety, or reduce per-host concurrency for rate limits."
+source = "Lychee · Rate limits and accepted responses"
+url = "https://lychee.cli.rs/troubleshooting/rate-limits/"
+
+["local.missing-file"]
+why = "Readers following this local path cannot reach the expected file or directory."
+fix = "Correct the relative path or set --root for paths starting with a slash."
+source = "Lychee · Local file roots"
+url = "https://lychee.cli.rs/recipes/root-dir/"
+
+["local.missing-fragment"]
+why = "The local check found no matching anchor, and Markdown renderers can generate different IDs."
+fix = "Match the fragment to the rendered ID or named anchor, including any duplicate heading suffix."
+source = "Lychee · Checking anchor links"
+url = "https://lychee.cli.rs/recipes/anchors/"
+
+["url.invalid-escape"]
+why = "A malformed percent escape in the path or query can make clients interpret the URL differently."
+fix = "Follow each escape’s percent sign with two hexadecimal digits or use %25 for a literal percent sign."
+source = "IETF · URI percent encoding"
+url = "https://www.rfc-editor.org/rfc/rfc3986.html#section-2.1"
+
+["url.long"]
+why = "Long URLs can be hard to read, and the default 115-byte threshold is a review prompt."
+fix = "Trim redundant segments or raise max for intentionally long URLs."
+source = "Screaming Frog · URLs over 115 characters"
+url = "https://www.screamingfrog.co.uk/seo-spider/issues/url/over-115-characters/"
+
+["url.uppercase"]
+why = "Case variants of a path can lead crawlers to distinct URLs."
+fix = "Use consistent casing in links and preserve case where the server distinguishes it."
+source = "Google Search Central · Case-sensitive URL paths"
+url = "https://developers.google.com/search/docs/crawling-indexing/url-structure"
+
+["url.underscore"]
+why = "Underscores can make word boundaries in paths less clear to search engines."
+fix = "Prefer hyphens between words in new paths unless the underscore is meaningful."
+source = "Google Search Central · Word separators in URLs"
+url = "https://developers.google.com/search/docs/crawling-indexing/url-structure"
+
+["url.space"]
+why = "Encoded whitespace makes paths harder to read and easy to mistype."
+fix = "Remove stray whitespace or use hyphens between words in new paths."
+source = "Screaming Frog · Spaces in URLs"
+url = "https://www.screamingfrog.co.uk/seo-spider/issues/url/contains-a-space/"
+
+["url.non-ascii"]
+why = "Valid international paths can be hard to recognize in percent-encoded form."
+fix = "Keep meaningful local words and verify that their UTF-8 escapes resolve correctly."
+source = "Google Search Central · International URL encoding"
+url = "https://developers.google.com/search/docs/crawling-indexing/url-structure"
+
+["url.double-slash"]
+why = "Extra slashes can send crawlers to a different path or a duplicate page."
+fix = "Fix the path join that added the empty segment unless the route requires it."
+source = "Screaming Frog · Multiple path slashes"
+url = "https://www.screamingfrog.co.uk/seo-spider/issues/url/multiple-slashes/"
+
+["url.repeated-path"]
+why = "Repeated segments can signal a relative link that creates ever longer crawl paths."
+fix = "Check the link against its base URL and correct any unintended repetition."
+source = "Google Search Central · Broken relative links"
+url = "https://developers.google.com/search/docs/crawling-indexing/url-structure"
+
+["url.deep"]
+why = "Long paths can be hard to scan, and the default five-segment threshold is only a heuristic."
+fix = "Remove redundant segments or adjust max to suit the site hierarchy."
+source = "Google Search Central · Logical URL structure"
+url = "https://developers.google.com/search/docs/crawling-indexing/url-structure"
+
+["url.parameters"]
+why = "Extra query pairs can multiply crawlable URLs, so the default check flags more than one pair."
+fix = "Keep parameters that change the content and adjust max for intentional combinations."
+source = "Google Search Central · URL parameters"
+url = "https://developers.google.com/search/docs/crawling-indexing/url-structure"
+
+["url.tracking"]
+why = "Campaign parameters can give crawlers multiple URLs for the same page."
+fix = "Use clean internal links and reserve campaign tags for attribution where needed."
+source = "Google Search Central · Referral parameters"
+url = "https://developers.google.com/search/docs/crawling-indexing/url-structure"
+
+["url.session-id"]
+why = "Session identifiers in URLs can leak through history, logs and shared links."
+fix = "Move session state to secure cookies and remove session identifiers from URLs."
+source = "OWASP · Session ID exchange"
+url = "https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html"
+
+["url.credentials"]
+why = "Embedded login details can leak when people share or log a URL."
+fix = "Remove credentials from the URL and rotate any exposed secret."
+source = "IETF · URI user information"
+url = "https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2.1"
+
+["security.form-on-http"]
+why = "An attacker can alter a form served over HTTP even if it submits over HTTPS."
+fix = "Serve the page containing the form over HTTPS."
+source = "OWASP · TLS on every page"
+url = "https://cheatsheetseries.owasp.org/cheatsheets/Transport_Layer_Security_Cheat_Sheet.html"
+
+["security.http"]
+why = "An unencrypted connection lets intermediaries read or change page content."
+fix = "Serve the destination over HTTPS and update links to use it directly."
+source = "web.dev · HTTPS and page integrity"
+url = "https://web.dev/articles/why-https-matters"
+
+["security.unsafe-cross-origin-links"]
+why = "Older browsers may let a cross-origin tab redirect the page that opened it."
+fix = "Add rel=\"noopener\" to the _blank link unless opener access is intentional."
+source = "WHATWG · Opener isolation"
+url = "https://html.spec.whatwg.org/multipage/links.html#link-type-noopener"
+
+["security.hsts"]
+why = "Without a positive HSTS lifetime, this response does not tell browsers to require HTTPS on future visits."
+fix = "Once HTTPS is reliable, set Strict-Transport-Security with a positive max-age."
+source = "IETF · HSTS lifetime"
+url = "https://www.rfc-editor.org/rfc/rfc6797.html#section-6.1.1"
+
+["security.csp"]
+why = "Without a content security policy, the page lacks an extra defense against injected scripts."
+fix = "Deploy a tested Content-Security-Policy header that restricts script sources."
+source = "W3C · Content Security Policy"
+url = "https://www.w3.org/TR/CSP3/"
+
+["security.frame-protection"]
+why = "Unrestricted framing can let another site trick visitors into clicking hidden controls."
+fix = "Set CSP frame-ancestors in the response header to allow only intended embedding sites."
+source = "W3C · CSP frame ancestors"
+url = "https://www.w3.org/TR/CSP3/#directive-frame-ancestors"
+
+["security.nosniff"]
+why = "Without nosniff, browsers may interpret content differently from its declared media type."
+fix = "Send X-Content-Type-Options with the value nosniff alongside accurate media types."
+source = "WHATWG · MIME type checking"
+url = "https://fetch.spec.whatwg.org/#x-content-type-options-header"
+
+["security.referrer-policy"]
+why = "Without an explicit policy, browsers decide how much of the referring URL to share."
+fix = "Set Referrer-Policy to strict-origin-when-cross-origin or a stricter policy suited to the site."
+source = "W3C · Referrer policy defaults"
+url = "https://www.w3.org/TR/referrer-policy/"
+
+["security.unsafe-referrer"]
+why = "The selected policy can expose paths and query values to other origins."
+fix = "Use strict-origin-when-cross-origin unless sharing full URLs is intentional and safe."
+source = "W3C · Referrer policy choices"
+url = "https://www.w3.org/TR/referrer-policy/"
+
+["security.insecure-form"]
+why = "Submitting to HTTP can expose form data or let an intermediary change it."
+fix = "Point the resolved form action directly at an HTTPS endpoint."
+source = "Chromium · Insecure form submissions"
+url = "https://blog.chromium.org/2020/08/protecting-google-chrome-users-from.html"
+
+["security.mixed-content"]
+why = "Browsers may block HTTP resources on HTTPS pages or attempt to upgrade them."
+fix = "Use a working HTTPS URL for the resource or remove it."
+source = "W3C · Mixed content"
+url = "https://www.w3.org/TR/mixed-content/"
+
+["http.missing-content-type"]
+why = "Without a declared media type, clients may guess incorrectly how to handle the response."
+fix = "Send a Content-Type header matching the representation when the response carries content."
+source = "IETF · Content-Type"
+url = "https://www.rfc-editor.org/rfc/rfc9110.html#section-8.3"
+
+["http.missing-cache-policy"]
+why = "Without Cache-Control or Expires, caches may estimate how long to reuse a response."
+fix = "Set Cache-Control to match the content’s freshness and privacy requirements."
+source = "IETF · Heuristic cache freshness"
+url = "https://www.rfc-editor.org/rfc/rfc9111.html#section-4.2.2"
+
+["http.meta-refresh"]
+why = "A timed refresh can interrupt reading or delay navigation to the intended page."
+fix = "Use a server redirect for navigation or provide a manual update control for refreshes."
+source = "W3C · Timed page refreshes"
+url = "https://www.w3.org/WAI/WCAG21/Techniques/failures/F41"

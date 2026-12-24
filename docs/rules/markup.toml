@@ -1,0 +1,197 @@
+["accessibility.broken-idref"]
+why = "A missing ARIA target can leave a control without its label or active item."
+fix = "Point each reference to an existing ID and use exactly one ID for aria-activedescendant."
+source = "W3C · ARIA ID references"
+url = "https://www.w3.org/TR/wai-aria-1.2/#mapping_additional_relations_error_processing"
+
+["accessibility.duplicate-id"]
+why = "Repeated IDs can send a fragment link or a form label to the wrong element."
+fix = "Give each element a unique ID and update references to the renamed elements."
+source = "WHATWG · HTML element IDs"
+url = "https://html.spec.whatwg.org/multipage/dom.html#the-id-attribute"
+
+["accessibility.empty-button"]
+why = "Screen reader users may hear a button announced without knowing its action."
+fix = "Name the action with button text, a button input value or an image input’s alt text."
+source = "W3C · Button names"
+url = "https://www.w3.org/WAI/ARIA/apg/patterns/button/"
+
+["accessibility.iframe-title"]
+why = "Without a frame title, screen reader users may need to enter the frame to identify its content."
+fix = "Set the iframe title attribute to a short description of the embedded content."
+source = "W3C · Titling inline frames"
+url = "https://www.w3.org/WAI/WCAG22/Techniques/html/H64"
+
+["accessibility.invalid-role"]
+why = "When no listed role is recognized, assistive technology may miss the intended behavior."
+fix = "Use a native HTML element or supply a supported, non-abstract ARIA role."
+source = "W3C · ARIA role definitions"
+url = "https://www.w3.org/TR/wai-aria-1.2/#role_definitions"
+
+["accessibility.missing-main"]
+why = "Without a main landmark, screen reader users lose a shortcut past repeated navigation."
+fix = "Wrap the primary content in a main element."
+source = "W3C · Main landmark"
+url = "https://www.w3.org/WAI/ARIA/apg/patterns/landmarks/examples/main.html"
+
+["accessibility.multiple-main"]
+why = "Several main landmarks can make the primary content hard to identify."
+fix = "Keep one visible main landmark per document by removing redundant roles or hiding inactive views."
+source = "W3C · Main landmark"
+url = "https://www.w3.org/WAI/ARIA/apg/patterns/landmarks/examples/main.html"
+
+["accessibility.positive-tabindex"]
+why = "Positive tabindex values can make keyboard focus jump ahead of the reading order."
+fix = "Arrange controls in the intended tab order in HTML and remove positive tabindex values."
+source = "WHATWG · Keyboard focus order"
+url = "https://html.spec.whatwg.org/multipage/interaction.html#the-tabindex-attribute"
+
+["accessibility.unlabeled-control"]
+why = "Screen reader users may not know what information a form field expects."
+fix = "Give the field a visible label whose for attribute matches the field’s ID."
+source = "W3C · Labeling form controls"
+url = "https://www.w3.org/WAI/tutorials/forms/labels/"
+
+["accessibility.zoom-disabled"]
+why = "A viewport that blocks zoom or caps it below 200% can prevent readers from enlarging text."
+fix = "Remove restrictive user-scalable and maximum-scale settings from the viewport declaration."
+source = "W3C · Viewport zoom checks"
+url = "https://www.w3.org/WAI/standards-guidelines/act/rules/b4f0c3/"
+
+["document.cross-origin-base"]
+why = "A cross-origin base URL can change where relative links, assets and form submissions go."
+fix = "Confirm the destination is intentional for all relative URLs or change the base href."
+source = "WHATWG · Document base URL"
+url = "https://html.spec.whatwg.org/multipage/semantics.html#the-base-element"
+
+["document.invalid-doctype"]
+why = "A doctype name other than html can trigger quirks mode and change the page layout."
+fix = "Replace the declaration with <!doctype html>."
+source = "WHATWG · HTML doctype"
+url = "https://html.spec.whatwg.org/multipage/syntax.html#the-doctype"
+
+["document.missing-doctype"]
+why = "Without a doctype, browsers may use legacy layout rules that distort the page."
+fix = "Start the HTML document with <!doctype html>."
+source = "WHATWG · HTML doctype"
+url = "https://html.spec.whatwg.org/multipage/syntax.html#the-doctype"
+
+["document.multiple-base"]
+why = "Browsers ignore later base URLs, so relative links may lead to unexpected destinations."
+fix = "Keep one base href in the head before any relative URLs."
+source = "WHATWG · Document base URL"
+url = "https://html.spec.whatwg.org/multipage/semantics.html#the-base-element"
+
+["document.multiple-charset"]
+why = "Conflicting encoding declarations can make browsers display the wrong characters."
+fix = "Keep a single UTF-8 meta declaration entirely within the first 1024 bytes."
+source = "WHATWG · Character encoding declarations"
+url = "https://html.spec.whatwg.org/multipage/semantics.html#charset"
+
+["document.multiple-viewport"]
+why = "Competing viewport settings can give mobile readers an unexpected page width or zoom level."
+fix = "Combine the intended width and scale settings in one viewport meta element."
+source = "W3C CSS Working Group · Viewport metadata"
+url = "https://drafts.csswg.org/css-viewport/#viewport-meta"
+
+["document.outside-head"]
+why = "Browsers may start resolving URLs or laying out text before they see these settings."
+fix = "Move the flagged declaration directly into the head before content that depends on it."
+source = "WHATWG · Document head metadata"
+url = "https://html.spec.whatwg.org/multipage/semantics.html#the-head-element"
+
+["lang.invalid"]
+why = "A malformed language tag can cause a screen reader to choose the wrong pronunciation."
+fix = "Check the lang attribute on the html element for BCP 47 syntax, such as en or en-GB."
+source = "W3C · Language tag syntax"
+url = "https://www.w3.org/International/articles/language-tags/"
+
+["lang.missing"]
+why = "Screen readers may use the wrong voice when the page’s default language is missing."
+fix = "Set the lang attribute on the html element to the page’s primary language."
+source = "W3C · Language of page"
+url = "https://www.w3.org/WAI/WCAG22/Understanding/language-of-page.html"
+
+["link.empty-anchor"]
+why = "Screen reader users may hear only “link” without knowing where it leads."
+fix = "Add descriptive link text or an appropriate alt value for a linked image or image map area."
+source = "W3C · Accessible link names"
+url = "https://www.w3.org/WAI/standards-guidelines/act/rules/c487ae/"
+
+["link.empty-href"]
+why = "An empty href or a lone # can reload the page or jump to the top unexpectedly."
+fix = "Set a real destination, use a button for an action or keep # for an intentional jump to the top."
+source = "WHATWG · Fragment navigation"
+url = "https://html.spec.whatwg.org/multipage/browsing-the-web.html#scroll-to-the-fragment-identifier"
+
+["link.generic-anchor"]
+why = "Stock phrases such as “read more” can leave readers guessing which destination a link opens."
+fix = "Name the destination in both the visible wording and any separate accessible label."
+source = "Google Search Central · Descriptive link text"
+url = "https://developers.google.com/search/docs/crawling-indexing/links-crawlable"
+
+["link.high-external"]
+why = "Many outbound links can make it harder for readers to pick the most useful sources."
+fix = "Review outgoing links for relevance or adjust Gossamer’s default of 10 followed external links."
+source = "Google Search Central · External links"
+url = "https://developers.google.com/search/docs/crawling-indexing/links-crawlable"
+
+["link.high-internal"]
+why = "A crowded list of internal links can bury the routes readers need most."
+fix = "Trim redundant links or adjust Gossamer’s default of 100 followed links to other internal pages."
+source = "Google Search Central · Internal links"
+url = "https://developers.google.com/search/docs/crawling-indexing/links-crawlable"
+
+["link.internal-nofollow"]
+why = "Marking an internal link nofollow can discourage crawlers from using that route to discover a page."
+fix = "Remove nofollow from internal links intended for discovery."
+source = "Google Search Central · Qualifying links"
+url = "https://developers.google.com/search/docs/crawling-indexing/qualify-outbound-links"
+
+["link.invalid-href"]
+why = "Browsers and crawlers cannot reliably follow a destination that fails URL resolution."
+fix = "Correct the href and test it against the document’s effective base URL."
+source = "WHATWG · URLs for links and image map areas"
+url = "https://html.spec.whatwg.org/multipage/links.html#links-created-by-a-and-area-elements"
+
+["link.javascript"]
+why = "A JavaScript URL can hide the destination from crawlers and users who open links in a new tab."
+fix = "Use a navigable href for a destination or a button for a scripted action."
+source = "Google Search Central · Crawlable links"
+url = "https://developers.google.com/search/docs/crawling-indexing/links-crawlable"
+
+["link.localhost"]
+why = "A loopback or unspecified address can point visitors at their own device or fail to load."
+fix = "Replace local targets with a public URL unless the service intentionally runs on the visitor’s device."
+source = "IETF · Localhost names and loopback"
+url = "https://www.rfc-editor.org/rfc/rfc6761.html#section-6.3"
+
+["link.long-anchor"]
+why = "Long link names can slow readers scanning a page or listening to a list of links."
+fix = "For names over Gossamer’s default of 100 characters, move supporting detail outside the link."
+source = "Google Search Central · Concise link text"
+url = "https://developers.google.com/search/docs/crawling-indexing/links-crawlable"
+
+["link.no-anchor-text"]
+why = "An internal link with only an ARIA label or title may give crawlers less context."
+fix = "Add link text or image alt text unless a named icon alone is intentional."
+source = "Google Search Central · Anchor text and image alternatives"
+url = "https://developers.google.com/search/docs/crawling-indexing/links-crawlable"
+
+["link.no-internal"]
+why = "With no followed link to another internal page, crawlers may reach a dead end."
+fix = "Link to a useful next page on this or another configured first-party host where appropriate."
+source = "Google Search Central · Internal links"
+url = "https://developers.google.com/search/docs/crawling-indexing/links-crawlable"
+
+["link.placeholder"]
+why = "Reserved example or invalid domains can send visitors to sample content or an unreachable address."
+fix = "Replace the placeholder with the intended URL unless the example is deliberate."
+source = "IETF · Reserved example and invalid domains"
+url = "https://www.rfc-editor.org/rfc/rfc2606.html"
+
+["link.staging"]
+why = "Host labels like dev or preview suggest a test site that visitors may be unable to reach."
+fix = "Verify the host is public and replace unintended .test, .local or staging URLs with production URLs."
+source = "IANA · Special-use domain names"
+url = "https://www.iana.org/assignments/special-use-domain-names/special-use-domain-names.xhtml"

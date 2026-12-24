@@ -6,7 +6,7 @@ use gossamer::{
     Finding, aeo,
     config::{Config, FailOn},
     engine::{self, Audit},
-    links, local, report, visibility,
+    guidance, links, local, report, visibility,
 };
 use std::{
     fs,
@@ -243,11 +243,6 @@ async fn run() -> Result<bool> {
         );
         crawl.probe_llms = true;
     }
-    let show = |id: &str, description: &str, path: &Option<String>| -> Result<()> {
-        let level = policy.severity(id, path.as_deref())?;
-        println!("{id:36} {level:6} {description}");
-        Ok(())
-    };
     match &cli.command {
         Command::Rules { plugin, path } => {
             if let Some(name) = plugin {
@@ -256,21 +251,54 @@ async fn run() -> Result<bool> {
                     "unknown plugin {name}"
                 );
             }
+            let json = cli.format == "json";
+            let guides = if json {
+                guidance::catalog()?
+            } else {
+                Default::default()
+            };
+            let mut rows = Vec::new();
+            let mut show = |id: &str, description: &str, plugin: Option<&str>| -> Result<()> {
+                let severity = policy.severity(id, path.as_deref())?;
+                if json {
+                    rows.push(serde_json::json!({
+                        "id": id, "description": description, "severity": severity,
+                        "plugin": plugin, "guidance": guides.get(id),
+                    }));
+                } else {
+                    println!("{id:36} {severity:6} {description}");
+                }
+                Ok(())
+            };
             for rule in &rules {
                 if plugin.is_none() || rule.plugin == plugin.as_deref() {
-                    show(rule.id, rule.description, path)?;
+                    show(rule.id, rule.description, rule.plugin)?;
                 }
             }
             if plugin.is_none() {
                 for (id, description) in policy.custom_rules() {
-                    show(id, &description, path)?;
+                    show(id, &description, None)?;
+                }
+            }
+            if json {
+                let output = serde_json::to_string_pretty(&rows)?;
+                if let Some(path) = cli.output {
+                    fs::write(path, output)?;
+                } else {
+                    println!("{output}");
                 }
             }
             return Ok(false);
         }
         Command::Explain { id, path } => {
+            let level = policy.severity(id, path.as_deref())?;
             if let Some(rule) = rules.iter().find(|rule| rule.id == id) {
-                show(id, rule.description, path)?;
+                println!("{id:36} {level:6} {}", rule.description);
+                if let Some(guide) = guidance::catalog()?.get(id) {
+                    println!("Why it matters  {}", guide.why);
+                    println!("What to do      {}", guide.fix);
+                    println!("Source          {}  {}", guide.source, guide.url);
+                }
                 if let Some(name) = rule.plugin {
                     println!("plugin = {name}");
                 }
@@ -286,7 +314,7 @@ async fn run() -> Result<bool> {
                     .custom_rules()
                     .find(|(key, _)| key == id)
                     .with_context(|| format!("unknown rule {id}"))?;
-                show(id, &description, path)?;
+                println!("{id:36} {level:6} {description}");
             }
             if let Some(options) = policy.options.get(id) {
                 print!("{}", toml::to_string(options)?);

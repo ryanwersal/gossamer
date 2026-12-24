@@ -77,6 +77,7 @@ pub mod discovery;
 pub mod engine;
 mod freshness;
 pub mod graph;
+pub mod guidance;
 pub mod http;
 pub mod links;
 pub mod local;

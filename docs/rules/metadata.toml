@@ -1,0 +1,149 @@
+["structured-data.invalid-graph"]
+why = "An empty or malformed @graph can leave a crawler without any usable items."
+fix = "Use an object or array of objects for @graph and omit the graph if it has no items."
+source = "W3C · JSON-LD graph objects"
+url = "https://www.w3.org/TR/json-ld11/#graph-objects"
+
+["structured-data.article"]
+why = "A missing headline, author, publication date or image gives search engines less context about the article."
+fix = "Add the recommended property if it applies to the published article."
+source = "Google Search Central · Article structured data"
+url = "https://developers.google.com/search/docs/appearance/structured-data/article"
+
+["structured-data.missing"]
+why = "Without structured markup, search engines have fewer explicit clues about the page’s main subject."
+fix = "If a supported feature fits the page, describe its visible content with JSON-LD, Microdata or RDFa."
+source = "Google Search Central · How structured data works"
+url = "https://developers.google.com/search/docs/appearance/structured-data/intro-structured-data"
+
+["structured-data.invalid-json"]
+why = "A JSON syntax error prevents a parser from reading the entire JSON-LD block."
+fix = "Validate the emitted script as JSON and correct the reported syntax error."
+source = "IETF · JSON grammar"
+url = "https://www.rfc-editor.org/rfc/rfc8259.html#section-2"
+
+["structured-data.invalid-root"]
+why = "Crawlers expect JSON-LD objects, and an empty array gives them no items to read."
+fix = "Emit a JSON-LD object or an array of objects and omit the script if the list is empty."
+source = "W3C · JSON-LD document grammar"
+url = "https://www.w3.org/TR/json-ld11/#json-ld-grammar"
+
+["structured-data.missing-context"]
+why = "Without a context, a JSON-LD processor may discard short property names it cannot resolve."
+fix = "Declare @context on each top-level object that uses shorthand terms from a vocabulary."
+source = "W3C · JSON-LD contexts"
+url = "https://www.w3.org/TR/json-ld11/#the-context"
+
+["structured-data.missing-type"]
+why = "An untyped item can leave crawlers guessing which kind of entity its properties describe."
+fix = "Set @type in JSON-LD or itemtype on the Microdata item when a specific type applies."
+source = "Schema.org · Identifying item types"
+url = "https://schema.org/docs/gs.html"
+
+["structured-data.missing-field"]
+why = "A missing property can leave a search feature without the details it needs to display the item."
+fix = "Check the feature’s requirements and supply one of the flagged properties if it applies."
+source = "Google Search Central · Structured data guidelines"
+url = "https://developers.google.com/search/docs/appearance/structured-data/sd-policies"
+
+["structured-data.breadcrumb"]
+why = "Google needs at least two named steps to display a breadcrumb trail."
+fix = "Number the steps consecutively from 1 and include a URL for each step except the last, where it is optional."
+source = "Google Search Central · Breadcrumb structured data"
+url = "https://developers.google.com/search/docs/appearance/structured-data/breadcrumb"
+
+["structured-data.microdata"]
+why = "An itemtype attribute alone does not create a Microdata item for a parser to read."
+fix = "Put itemscope on the same element as itemtype."
+source = "WHATWG · Microdata item types"
+url = "https://html.spec.whatwg.org/multipage/microdata.html#attr-itemtype"
+
+["social.missing-og"]
+why = "Without Open Graph tags, sharing services may pick an unintended title or image for the preview."
+fix = "Add Open Graph tags for the title, type, canonical URL and image to the document head."
+source = "Open Graph · Basic metadata"
+url = "https://ogp.me/#metadata"
+
+["social.incomplete-og"]
+why = "A missing core Open Graph property leaves part of the shared preview or its identity unspecified."
+fix = "Supply the flagged property with a nonempty value in the document head."
+source = "Open Graph · Basic metadata"
+url = "https://ogp.me/#metadata"
+
+["social.duplicate"]
+why = "Repeated preview fields can cause a sharing service to use an unintended value."
+fix = "Keep one copy of the flagged field and retain any intentional image alternatives."
+source = "Open Graph · Repeated properties"
+url = "https://ogp.me/#array"
+
+["social.invalid-url"]
+why = "Sharing services may fail to locate a page or media asset from a relative or unsupported URL."
+fix = "Use an absolute HTTP or HTTPS URL for the intended page or asset, preferably HTTPS."
+source = "Open Graph · URL values"
+url = "https://ogp.me/#url"
+
+["social.canonical-mismatch"]
+why = "Shares may point to a different address than the page’s canonical link."
+fix = "Match the Open Graph URL to the canonical URL unless the shared object needs a distinct identity."
+source = "Open Graph · Canonical object URL"
+url = "https://ogp.me/#metadata"
+
+["social.missing-card"]
+why = "Without an explicit card type, the preview layout on X may depend on fallback metadata."
+fix = "Set the card type to summary for a standard preview or choose a layout suited to the content."
+source = "Next.js · Twitter card metadata"
+url = "https://nextjs.org/docs/app/api-reference/functions/generate-metadata#twitter"
+
+["social.invalid-card"]
+why = "An unrecognized card type may prevent X from displaying the intended preview layout."
+fix = "Set the card type to summary, summary_large_image, player or app."
+source = "Next.js · Twitter card types"
+url = "https://nextjs.org/docs/app/api-reference/functions/generate-metadata#twitter"
+
+["social.incomplete-card"]
+why = "A missing title, image or player setting can leave the selected card incomplete."
+fix = "Supply the flagged field directly or use Gossamer’s Open Graph fallback for the title or image."
+source = "Next.js · Twitter card fields and fallbacks"
+url = "https://nextjs.org/docs/app/api-reference/functions/generate-metadata#twitter"
+
+["social.outside-head"]
+why = "Preview crawlers that read only the document head can miss social metadata in the body."
+fix = "Move the flagged meta tag into the head before any body content."
+source = "Open Graph · Metadata placement"
+url = "https://ogp.me/#metadata"
+
+["citation.missing"]
+why = "This recorded answer gives readers no citation on the audited origin."
+fix = "Check the saved answer for omitted links and confirm that the intended page shares the crawl origin."
+source = "Bing Webmaster Tools · Page-level citation activity"
+url = "https://blogs.bing.com/webmaster/2026/2/Introducing-AI-Performance-in-Bing-Webmaster-Tools-Public-Preview/"
+
+["citation.wrong-destination"]
+why = "The answer links to your site but misses every expected page."
+fix = "Check the expected URLs and enable resolve_redirects only if a verified redirect is acceptable."
+source = "OpenAI · Opening cited sources in ChatGPT"
+url = "https://help.openai.com/en/articles/9237897-searching-the-web-with-chatgpt"
+
+["citation.broken"]
+why = "A 4xx response can block readers, though Gossamer treats 401, 403, 408 and 429 as unverified."
+fix = "Check the reported status and restore the resource or redirect it to an equivalent page if it moved."
+source = "IETF · HTTP client errors"
+url = "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5"
+
+["citation.redirect"]
+why = "Readers following the citation encounter a redirect that may lead away from the intended content."
+fix = "Verify that the redirect reaches the intended source and keep it if the move is deliberate."
+source = "Google Search Central · Redirects and page moves"
+url = "https://developers.google.com/search/docs/crawling-indexing/301-redirects"
+
+["citation.noindex"]
+why = "A cited page can remain readable while noindex excludes it from search engines that honor the directive."
+fix = "Remove noindex from the destination only if it should appear in search results."
+source = "Google Search Central · Blocking indexing with noindex"
+url = "https://developers.google.com/search/docs/crawling-indexing/block-indexing"
+
+["citation.unverified"]
+why = "The crawl lacks enough evidence to tell whether readers can use the cited page."
+fix = "Check crawl coverage, access restrictions and temporary server errors before declaring the link broken."
+source = "Google Crawling Infrastructure · HTTP status codes"
+url = "https://developers.google.com/crawling/docs/troubleshooting/http-status-codes"

@@ -1,0 +1,215 @@
+["robots.indexifembedded"]
+why = "Google may index embedded content even when noindex excludes its standalone page."
+fix = "Keep indexifembedded only if you want that exception for embeds."
+source = "Google Search Central · Embedded content"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag"
+
+["robots.orphan-indexifembedded"]
+why = "Google ignores indexifembedded without a noindex directive that applies to the same crawler."
+fix = "Pair indexifembedded with noindex for the same crawler only if you want embedded indexing alone."
+source = "Google Search Central · Embedded content"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag"
+
+["robots.noindex"]
+why = "Search engines that honor noindex can drop this URL from results once they read it."
+fix = "Remove noindex or none for the affected crawler if this URL should appear in search."
+source = "Google Search Central · Blocking indexing"
+url = "https://developers.google.com/search/docs/crawling-indexing/block-indexing"
+
+["robots.nofollow"]
+why = "Page-wide nofollow can limit how the targeted crawler discovers linked pages."
+fix = "Remove nofollow or replace none with noindex if the crawler should still follow links."
+source = "Google Search Central · Page link discovery"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag"
+
+["robots.noarchive"]
+why = "Google Search no longer offers cached links, so noarchive has no effect there."
+fix = "Check whether another service relies on noarchive before removing it."
+source = "Google Search Central · Retired cache controls"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag"
+
+["robots.nosnippet"]
+why = "For Google, nosnippet hides text snippets and video previews but can still allow an image thumbnail."
+fix = "Replace nosnippet with data-nosnippet on specific passages if the rest can appear in previews."
+source = "Google Search Central · Search previews"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag"
+
+["robots.noimageindex"]
+why = "A crawler that honors noimageindex skips indexing images from this page."
+fix = "Remove noimageindex for crawlers that should index these images."
+source = "Google Search Central · Image indexing"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag"
+
+["robots.unavailable-after"]
+why = "A valid unavailable_after date tells Google when to stop showing the page in results."
+fix = "Verify the date and time zone or remove the directive for evergreen content."
+source = "Google Search Central · Search result expiration"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag"
+
+["robots.preview-limit"]
+why = "Preview settings control result snippets and thumbnails, even when they allow larger previews."
+fix = "Check the value against the intended snippet length, image size or video duration."
+source = "Google Search Central · Preview controls"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag"
+
+["robots.conflict"]
+why = "Google applies the more restrictive rule when indexing or link instructions conflict."
+fix = "Reconcile the general and crawler-specific directives in meta tags and HTTP headers."
+source = "Google Search Central · Conflicting directives"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag"
+
+["robots.multiple"]
+why = "Google combines tags for the same crawler, so an extra tag can add an unintended restriction."
+fix = "Review the combined directives and merge redundant tags for that crawler."
+source = "Google Search Central · Combining robots tags"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag"
+
+["robots.outside-head"]
+why = "Google reads robots tags in the body, so a misplaced restriction can still affect search results."
+fix = "Move the intended robots tag into the HTML head."
+source = "Google Search Central · Robots tag placement"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag"
+
+["robots.invalid"]
+why = "Crawlers may ignore empty directives, invalid preview values or expiration rules without dates."
+fix = "Supply a supported preview value or expiration date, or remove the empty rule."
+source = "Google Search Central · Directive values"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag"
+
+["canonical.missing"]
+why = "Without a canonical link, Google may choose a different URL to represent duplicate pages."
+fix = "Declare the preferred URL if multiple addresses serve the same content."
+source = "Google Search Central · Choosing a canonical"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["canonical.multiple"]
+why = "Repeated canonicals can give crawlers conflicting targets if one copy changes."
+fix = "Keep one canonical in either the HTML head or an HTTP Link header."
+source = "RFC Editor · One canonical per resource"
+url = "https://www.rfc-editor.org/rfc/rfc6596.html"
+
+["canonical.conflict"]
+why = "Conflicting targets make it harder for crawlers to identify your preferred URL."
+fix = "Point every canonical declaration for this page to the same preferred URL."
+source = "Google Search Central · Consistent canonicals"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["canonical.invalid"]
+why = "An empty or unusable canonical target leaves crawlers without a clear preferred URL."
+fix = "Set the canonical target to a complete HTTP or HTTPS URL for the preferred page."
+source = "Google Search Central · Canonical link targets"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["canonical.outside-head"]
+why = "Google ignores HTML canonical links outside the document head."
+fix = "Move the canonical link into a valid head before any body content."
+source = "Google Search Central · Canonical placement"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["canonical.attributes"]
+why = "Google ignores canonical links with hreflang, lang, media or type attributes."
+fix = "Remove those attributes from the canonical link and describe variants with separate alternate links."
+source = "Google Search Central · Canonical link attributes"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["canonical.relative"]
+why = "A relative canonical can resolve to the wrong URL when the host or base URL changes."
+fix = "Use the full preferred URL including its scheme and host."
+source = "Google Search Central · Absolute canonical URLs"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["canonical.fragment"]
+why = "Google generally ignores fragments when identifying a canonical page."
+fix = "Use the preferred document URL without the fragment."
+source = "Google Search Central · Canonical URL fragments"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["canonical.cross-domain"]
+why = "Search results may show the preferred copy on another host or subdomain."
+fix = "Keep the other host only if it serves the preferred copy of this content."
+source = "RFC Editor · Canonicals across hosts"
+url = "https://www.rfc-editor.org/rfc/rfc6596.html"
+
+["canonical.downgrade"]
+why = "An HTTP canonical on an HTTPS page conflicts with Google’s usual preference for secure URLs."
+fix = "Point the canonical to the equivalent HTTPS page once it works securely."
+source = "Google Search Central · HTTPS canonicals"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["canonical.non-self"]
+why = "This page asks crawlers to show another URL in its place, which can be intentional for duplicates."
+fix = "Confirm the target represents this content or use a self-canonical for a distinct page."
+source = "Google Search Central · Duplicate pages"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["canonical.source-noindex"]
+why = "A general noindex can hide this page even if you only meant to prefer another URL."
+fix = "Remove noindex if the goal is only to consolidate duplicate URLs."
+source = "Google Search Central · Canonicalization and noindex"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["hreflang.invalid-code"]
+why = "This format check flags language tags that Google may misinterpret or ignore."
+fix = "Check the language and optional script or region against Google’s supported codes."
+source = "Google Search Central · Language and region codes"
+url = "https://developers.google.com/search/docs/specialty/international/localized-versions"
+
+["hreflang.invalid-url"]
+why = "A missing or unusable URL prevents crawlers from locating the intended language version."
+fix = "Supply a complete HTTP or HTTPS URL for that version."
+source = "Google Search Central · Alternate URL format"
+url = "https://developers.google.com/search/docs/specialty/international/localized-versions"
+
+["hreflang.relative"]
+why = "Google requires a full URL to identify each language or regional alternative."
+fix = "Include the scheme and host in every alternate URL."
+source = "Google Search Central · Absolute alternate URLs"
+url = "https://developers.google.com/search/docs/specialty/international/localized-versions"
+
+["hreflang.fragment"]
+why = "Google generally treats fragment variants as one page, so they may not distinguish translations."
+fix = "Give each language version its own URL that works without a fragment."
+source = "Google Search Central · URL fragments"
+url = "https://developers.google.com/search/docs/crawling-indexing/url-structure"
+
+["hreflang.duplicate"]
+why = "Repeated hreflang values give crawlers redundant instructions even when the URLs agree."
+fix = "Keep one entry per hreflang value across HTML and HTTP headers, ignoring case."
+source = "Screaming Frog · Repeated language codes"
+url = "https://www.screamingfrog.co.uk/seo-spider/issues/hreflang/multiple-entries/"
+
+["hreflang.conflict"]
+why = "Different URLs for the same hreflang value leave crawlers unsure which version to show."
+fix = "Choose one URL for that audience or distinguish regional versions with more specific codes."
+source = "Screaming Frog · Conflicting language targets"
+url = "https://www.screamingfrog.co.uk/seo-spider/issues/hreflang/multiple-entries/"
+
+["hreflang.missing-self-tag"]
+why = "Crawlers lack an explicit language assignment for the current URL in this alternate set."
+fix = "Add an alternate entry pairing this page’s language code with its own full URL."
+source = "Google Search Central · Self-referencing alternates"
+url = "https://developers.google.com/search/docs/specialty/international/localized-versions"
+
+["hreflang.missing-default"]
+why = "Visitors whose language is missing from the list have no declared fallback."
+fix = "Add x-default if a language selector or fallback page should serve those visitors."
+source = "Google Search Central · Fallback languages"
+url = "https://developers.google.com/search/docs/specialty/international/localized-versions"
+
+["hreflang.outside-head"]
+why = "Google may miss language alternatives declared outside the HTML head."
+fix = "Move the alternate links into a well-formed document head."
+source = "Google Search Central · Alternate link placement"
+url = "https://developers.google.com/search/docs/specialty/international/localized-versions"
+
+["hreflang.missing-rel"]
+why = "Crawlers may miss a language version when its link lacks the alternate relationship."
+fix = "Use rel=\"alternate\" on a separate link if the destination is a localized version."
+source = "Google Search Central · Alternate link relationships"
+url = "https://developers.google.com/search/docs/specialty/international/localized-versions"
+
+["hreflang.source-noindex"]
+why = "A general noindex can keep this language version out of search results despite its alternate links."
+fix = "Remove noindex if this version should appear in search, or omit it from the alternate set."
+source = "Google Search Central · Blocking indexing"
+url = "https://developers.google.com/search/docs/crawling-indexing/block-indexing"

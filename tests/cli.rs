@@ -384,3 +384,39 @@ fn invalid_saved_severity_is_a_report_error_even_with_the_gate_disabled() {
     fs::write(dir.path().join("b.json"), serde_json::to_vec(&bad).unwrap()).unwrap();
     run(&dir, &["diff", "a.json", "b.json", "--fail-on", "never"], 2);
 }
+
+#[test]
+fn catalog_and_explain_share_guidance_and_use_the_active_policy() -> anyhow::Result<()> {
+    let dir = tempdir()?;
+    fs::write(
+        dir.path().join("gossamer.toml"),
+        r#"
+[[overrides]]
+paths = ["/docs/**"]
+rules = { "title.too-short" = "error" }
+[[custom_rules]]
+id = "site.header"
+selector = "header"
+min_count = 1
+severity = "warn"
+"#,
+    )?;
+    let args = ["rules", "--path", "/docs/page", "--format", "json"];
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&run(&dir, &args, 0))?;
+    let title = rows.iter().find(|r| r["id"] == "title.too-short").unwrap();
+    assert_eq!(title["severity"], "error");
+    let text = String::from_utf8(run(&dir, &["explain", "title.too-short"], 0))?;
+    for field in ["why", "fix", "source", "url"] {
+        assert!(text.contains(title["guidance"][field].as_str().unwrap()));
+    }
+    assert!(
+        rows.iter()
+            .any(|r| r["id"] == "site.header" && r["guidance"].is_null())
+    );
+    let args = [&args[..], &["--plugin", "aeo", "-o", "aeo.json"]].concat();
+    assert!(run(&dir, &args, 0).is_empty());
+    let aeo: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(dir.path().join("aeo.json"))?)?;
+    assert!(!aeo.is_empty() && aeo.iter().all(|r| r["plugin"] == "aeo"));
+    Ok(())
+}

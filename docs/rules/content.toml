@@ -1,0 +1,185 @@
+["title.missing"]
+why = "A missing or blank title makes the page hard to identify in tabs and bookmarks."
+fix = "Give the page one descriptive title in the HTML head."
+source = "WHATWG · The title element"
+url = "https://html.spec.whatwg.org/multipage/semantics.html#the-title-element"
+
+["title.multiple"]
+why = "Browsers use the first title, so an earlier template title can hide the intended one."
+fix = "Keep only the intended title in the document head."
+source = "WHATWG · Document title"
+url = "https://html.spec.whatwg.org/multipage/dom.html#document.title"
+
+["title.too-short"]
+why = "A very short title may give searchers too little context to identify the page."
+fix = "Below the 30-character default, check whether adding the topic would clarify the title."
+source = "Google Search Central · Title links"
+url = "https://developers.google.com/search/docs/appearance/title-link"
+
+["title.too-long"]
+why = "Search results can cut off the end of a long title on narrow screens."
+fix = "Lead with the topic and trim boilerplate, using the 60-character default as a guide."
+source = "Google Search Central · Title links"
+url = "https://developers.google.com/search/docs/appearance/title-link"
+
+["title.same-as-h1"]
+why = "A heading that works on the page may lack context when it appears alone in a bookmark."
+fix = "Add context to the title only if the shared wording is unclear on its own."
+source = "WHATWG · The title element"
+url = "https://html.spec.whatwg.org/multipage/semantics.html#the-title-element"
+
+["title.outside-head"]
+why = "Search crawlers may overlook a title that falls outside the parsed head."
+fix = "Place the title directly in the head before any markup that starts the body."
+source = "Google Search Central · Valid page metadata"
+url = "https://developers.google.com/search/docs/crawling-indexing/valid-page-metadata"
+
+["description.missing"]
+why = "A missing or blank meta description leaves search engines without a suggested summary."
+fix = "Write a page-specific summary in the content attribute of one description meta tag."
+source = "Google Search Central · Search snippets"
+url = "https://developers.google.com/search/docs/appearance/snippet"
+
+["description.multiple"]
+why = "Multiple description tags leave crawlers without a single preferred summary."
+fix = "Consolidate the descriptions into one meta tag in the head."
+source = "WHATWG · Description metadata"
+url = "https://html.spec.whatwg.org/multipage/semantics.html#meta-description"
+
+["description.too-short"]
+why = "A brief description may leave searchers unsure what the page offers."
+fix = "Below the 70-character default, consider naming a specific benefit or answer."
+source = "Google Search Central · Search snippets"
+url = "https://developers.google.com/search/docs/appearance/snippet"
+
+["description.too-long"]
+why = "A long summary can lose key details when a search result cuts the snippet short."
+fix = "Move essential details to the start and treat the 155-character default as a guide."
+source = "Google Search Central · Search snippets"
+url = "https://developers.google.com/search/docs/appearance/snippet"
+
+["description.outside-head"]
+why = "Search crawlers may miss a description that appears outside the parsed head."
+fix = "Move the description meta tag directly into the head before any body content."
+source = "Google Search Central · Valid page metadata"
+url = "https://developers.google.com/search/docs/crawling-indexing/valid-page-metadata"
+
+["h1.missing"]
+why = "Without a meaningful H1, readers navigating by heading may miss the main topic."
+fix = "Mark the visible page heading as an H1 with a descriptive name."
+source = "W3C WAI · Heading structure"
+url = "https://www.w3.org/WAI/tutorials/page-structure/headings/"
+
+["h1.image-only"]
+why = "When the heading is part of an image, readers cannot adjust its font or spacing."
+fix = "Use real text for heading words unless the visual form is essential, as in a logo."
+source = "W3C WAI · Images of text"
+url = "https://www.w3.org/WAI/WCAG22/Understanding/images-of-text.html"
+
+["h1.multiple"]
+why = "Several top-level headings can make the main topic harder to distinguish."
+fix = "Keep one H1 for the page topic and use lower levels for subordinate sections."
+source = "W3C WAI · Heading structure"
+url = "https://www.w3.org/WAI/tutorials/page-structure/headings/"
+
+["h1.too-long"]
+why = "A lengthy H1 can bury the page topic in a screen reader’s heading list."
+fix = "Use the 70-character default as a prompt to move supporting detail into the introduction."
+source = "W3C WAI · Writing accessible headings"
+url = "https://www.w3.org/WAI/tips/writing/"
+
+["h2.missing"]
+why = "Without H2s, readers may find it harder to jump between the main sections of a long page."
+fix = "Add H2s where the content divides naturally into major sections."
+source = "W3C WAI · Writing accessible headings"
+url = "https://www.w3.org/WAI/tips/writing/"
+
+["h2.multiple"]
+why = "Multiple H2s help readers navigate when each marks a section of equal importance."
+fix = "Keep H2s for peer sections and use H3s for their subsections."
+source = "W3C WAI · Heading structure"
+url = "https://www.w3.org/WAI/tutorials/page-structure/headings/"
+
+["h2.too-long"]
+why = "Wordy section headings slow readers scanning for a particular topic."
+fix = "Review headings over the 70-character default and move extra context into the section."
+source = "W3C WAI · Writing accessible headings"
+url = "https://www.w3.org/WAI/tips/writing/"
+
+["heading.empty"]
+why = "An empty heading gives screen reader users no clue about the section it introduces."
+fix = "Give the heading a descriptive name or remove it if it only adds spacing."
+source = "W3C WAI · Headings and labels"
+url = "https://www.w3.org/WAI/WCAG22/Understanding/headings-and-labels.html"
+
+["heading.skipped-level"]
+why = "A jump to a deeper heading level can suggest a missing parent section."
+fix = "Start with H1 and step down one level at a time when opening subsections."
+source = "W3C WAI · Heading structure"
+url = "https://www.w3.org/WAI/tutorials/page-structure/headings/"
+
+["heading.repeated"]
+why = "Identical headings can make different sections hard to distinguish in a heading list."
+fix = "Add a distinguishing detail where repeated headings refer to different topics."
+source = "W3C WAI · Headings and labels"
+url = "https://www.w3.org/WAI/WCAG22/Understanding/headings-and-labels.html"
+
+["content.thin"]
+why = "A low word count can signal missing information, but a short page may fully answer the question."
+fix = "Review the main content for gaps and avoid adding filler to reach the 200-word default."
+source = "Google Search Central · Helpful content"
+url = "https://developers.google.com/search/docs/fundamentals/creating-helpful-content"
+
+["content.placeholder"]
+why = "The phrase “Lorem ipsum” can indicate draft text where readers expect finished content."
+fix = "Replace the filler unless the page intentionally quotes it as an example."
+source = "Acquia · Identifying placeholder text"
+url = "https://docs.acquia.com/web-governance/policies-identify-placeholder-text"
+
+["image.missing-alt"]
+why = "Without an alt attribute, a screen reader may announce the filename instead of the image’s purpose."
+fix = "Supply alt text for the image’s purpose or use an empty alt attribute for decoration."
+source = "W3C WAI · Decorative images"
+url = "https://www.w3.org/WAI/tutorials/images/decorative/"
+
+["image.empty-alt"]
+why = "Screen readers may skip an informative image when its alt text is empty."
+fix = "Keep alt empty for decorative or redundant images and describe any unique information."
+source = "W3C WAI · Decorative images"
+url = "https://www.w3.org/WAI/tutorials/images/decorative/"
+
+["image.missing-title"]
+why = "Image titles are optional and their tooltips can be inaccessible to keyboard and touch users."
+fix = "Leave the title out unless it adds optional context beyond the accessible text."
+source = "WHATWG · The title attribute"
+url = "https://html.spec.whatwg.org/multipage/dom.html#the-title-attribute"
+
+["image.long-alt"]
+why = "Long alt text can interrupt a screen reader’s narration."
+fix = "Use the 100-character default as a prompt to move detailed explanations into nearby text."
+source = "W3C WAI · Concise image alternatives"
+url = "https://www.w3.org/WAI/tutorials/images/tips/"
+
+["image.generic-alt"]
+why = "A filename or a label like “photo” gives little information to people who cannot see the image."
+fix = "Describe what matters in context or name the action if the image is a control."
+source = "W3C WAI · Alt decision tree"
+url = "https://www.w3.org/WAI/tutorials/images/decision-tree/"
+
+["image.missing-dimensions"]
+why = "Without reserved space, an image can push text and buttons out of place as it loads."
+fix = "Set width and height attributes in the correct aspect ratio unless CSS already reserves space."
+source = "web.dev · Images and layout shifts"
+url = "https://web.dev/articles/optimize-cls"
+
+["title.too-wide"]
+why = "Wide letters can make a title run out of space in search results even with few characters."
+fix = "Preview the title on a narrow screen and use the 561-pixel default as a rough guide."
+source = "Google Search Central · Title links"
+url = "https://developers.google.com/search/docs/appearance/title-link"
+
+["description.too-wide"]
+why = "A summary with many wide characters may be cut short in a search snippet."
+fix = "Put key details first and treat the 985-pixel default as a rough guide to total text width."
+source = "Google Search Central · Search snippets"
+url = "https://developers.google.com/search/docs/appearance/snippet"

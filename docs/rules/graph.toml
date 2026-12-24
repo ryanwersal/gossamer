@@ -1,0 +1,179 @@
+["graph.orphan"]
+why = "Visitors may miss this URL because the crawl found no incoming navigation links from other pages."
+fix = "Add a link from a related page if visitors should find this URL."
+source = "Google Search Central · Internal links"
+url = "https://developers.google.com/search/docs/crawling-indexing/links-crawlable"
+
+["graph.unreachable"]
+why = "Incoming links exist, but the crawl found no navigation path from its starting page."
+fix = "Link to this group of pages from a page reachable from the crawl root."
+source = "Google Search Central · Internal links"
+url = "https://developers.google.com/search/docs/crawling-indexing/links-crawlable"
+
+["graph.depth"]
+why = "Long navigation paths can make important pages harder to find."
+fix = "Add a shortcut for important pages or adjust the default three-click limit to fit your site."
+source = "Google Search Central · Navigation depth"
+url = "https://developers.google.com/search/docs/specialty/ecommerce/help-google-understand-your-ecommerce-site-structure"
+
+["sitemap.missing"]
+why = "The sitemap omits this indexable page, so crawlers must discover it another way."
+fix = "Add the canonical URL if you want the sitemap to advertise this page."
+source = "Google Search Central · Sitemap URL selection"
+url = "https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap"
+
+["sitemap.redirect"]
+why = "A listed URL sends crawlers through an extra request to reach its destination."
+fix = "For a permanent move, replace the entry with the final canonical URL."
+source = "Google Search Central · Sitemap URL selection"
+url = "https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap"
+
+["sitemap.noindex"]
+why = "The sitemap suggests this URL for search while noindex asks crawlers to exclude it."
+fix = "Remove deliberately excluded URLs from the sitemap or clear an unintended noindex."
+source = "Google Search Central · Blocking indexing with noindex"
+url = "https://developers.google.com/search/docs/crawling-indexing/block-indexing"
+
+["sitemap.non-canonical"]
+why = "The sitemap and the page recommend different URLs for the same content."
+fix = "List the preferred URL and align the canonical declaration with it."
+source = "Google Search Central · Canonical URLs"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["duplicate.title"]
+why = "Repeated titles can make different pages hard to distinguish in search results."
+fix = "Include the topic or detail that distinguishes each page in its title."
+source = "Google Search Central · Distinct page titles"
+url = "https://developers.google.com/search/docs/appearance/title-link"
+
+["duplicate.description"]
+why = "Repeated meta descriptions can make search snippets hard to tell apart."
+fix = "Describe what makes each page useful in its meta description."
+source = "Google Search Central · Unique meta descriptions"
+url = "https://developers.google.com/search/docs/appearance/snippet"
+
+["duplicate.h1"]
+why = "Repeated main headings can leave readers unsure which page they opened."
+fix = "Use a more specific H1 when the pages serve different purposes."
+source = "Screaming Frog · Duplicate H1 headings"
+url = "https://www.screamingfrog.co.uk/seo-spider/issues/h1/h1-duplicate/"
+
+["duplicate.content"]
+why = "Matching text fingerprints suggest crawlers may be fetching the same content at several URLs."
+fix = "Compare the rendered pages before choosing a canonical URL for genuine duplicates."
+source = "Google Search Central · Canonical URLs"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["canonical.unavailable"]
+why = "A failed fetch or HTTP error prevented this crawl from verifying the preferred page."
+fix = "Retry the target and restore access or select a working equivalent URL."
+source = "RFC Editor · RFC 6596 canonical targets"
+url = "https://www.rfc-editor.org/rfc/rfc6596.html"
+
+["canonical.blocked"]
+why = "Robots.txt prevented this crawler from checking the preferred page."
+fix = "Allow crawling of the target if it is public or choose an accessible equivalent."
+source = "Google Search Central · Robots.txt and crawling"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots/intro"
+
+["canonical.redirect"]
+why = "The preferred URL redirects, which can leave crawlers with competing destination signals."
+fix = "Point to the final equivalent page unless the redirect is intentionally temporary."
+source = "RFC Editor · RFC 6596 canonical targets"
+url = "https://www.rfc-editor.org/rfc/rfc6596.html"
+
+["canonical.noindex"]
+why = "The preferred page asks search engines to keep it out of results."
+fix = "If the page should appear in search, remove noindex from the preferred version."
+source = "Google Search Central · Canonical URLs"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["canonical.chain"]
+why = "The preferred page names another URL as canonical, which can obscure the intended choice."
+fix = "Point equivalent pages directly to the same final canonical URL."
+source = "RFC Editor · RFC 6596 canonical targets"
+url = "https://www.rfc-editor.org/rfc/rfc6596.html"
+
+["canonical.loop"]
+why = "Circular canonical declarations leave crawlers without a clear preferred URL."
+fix = "Choose one canonical URL for equivalent pages and have it point to itself."
+source = "RFC Editor · RFC 6596 canonical targets"
+url = "https://www.rfc-editor.org/rfc/rfc6596.html"
+
+["hreflang.missing-self"]
+why = "The language list omits the current page, making the set of versions incomplete."
+fix = "Add a hreflang entry for this page with its own URL and language code."
+source = "Google Search Central · Localized versions"
+url = "https://developers.google.com/search/docs/specialty/international/localized-versions"
+
+["hreflang.missing-return"]
+why = "Search engines may ignore a language pairing when the alternate page lacks a return link."
+fix = "Add a hreflang link on the alternate page back to this language version."
+source = "Google Search Central · Localized versions"
+url = "https://developers.google.com/search/docs/specialty/international/localized-versions"
+
+["hreflang.conflicting-language"]
+why = "Conflicting hreflang codes can make it unclear which audience the alternate serves."
+fix = "Use the same code for that version across the group after checking its intended audience."
+source = "Google Search Central · Localized versions"
+url = "https://developers.google.com/search/docs/specialty/international/localized-versions"
+
+["hreflang.redirect"]
+why = "The language link sends crawlers through a redirect before they can check the alternate."
+fix = "Point hreflang directly to the intended language page that returns HTTP 200."
+source = "Screaming Frog · Non-200 hreflang URLs"
+url = "https://www.screamingfrog.co.uk/seo-spider/issues/hreflang/non-200-hreflang-urls/"
+
+["hreflang.noindex"]
+why = "The alternate requests exclusion from search results for its intended audience."
+fix = "Remove the alternate from the group or lift noindex if searchers should find it."
+source = "Google Search Central · Blocking indexing with noindex"
+url = "https://developers.google.com/search/docs/crawling-indexing/block-indexing"
+
+["hreflang.non-canonical"]
+why = "The alternate names another preferred URL, so search engines may select a different version."
+fix = "Use the canonical URL for that language and region in the hreflang set."
+source = "Google Search Central · Canonical URLs"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["redirect.broken-target"]
+why = "Visitors following this redirect reach a recorded HTTP 404 or 410."
+fix = "Redirect to a relevant replacement or return the error directly for retired content."
+source = "Google Search Central · Site moves and redirects"
+url = "https://developers.google.com/search/docs/crawling-indexing/site-move-with-url-changes"
+
+["redirect.invalid-target"]
+why = "The redirect provides no usable HTTP or HTTPS destination for the crawler."
+fix = "Set one valid Location header pointing to the intended URL without embedded credentials."
+source = "RFC Editor · RFC 9110 Location header"
+url = "https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.2"
+
+["link.noncanonical"]
+why = "Linking to an alias can weaken the site’s signal about which URL it prefers."
+fix = "Link to the canonical page unless the alias preserves useful navigation context."
+source = "Google Search Central · Canonical URLs"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["redirect.chain"]
+why = "Each additional redirect adds a request and can slow down navigation."
+fix = "Point the first redirect directly to the intended final URL where routing permits."
+source = "Google Search Central · Site moves and redirects"
+url = "https://developers.google.com/search/docs/crawling-indexing/site-move-with-url-changes"
+
+["redirect.loop"]
+why = "Visitors keep returning to a previous URL until the browser stops following redirects."
+fix = "Change the circular route to end at a working page."
+source = "RFC Editor · RFC 9110 redirection loops"
+url = "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4"
+
+["redirect.internal-link"]
+why = "The redirect adds a request for visitors who follow this link."
+fix = "Link directly to the new URL after a permanent move, keeping intentional temporary redirects."
+source = "Google Search Central · Site moves and redirects"
+url = "https://developers.google.com/search/docs/crawling-indexing/site-move-with-url-changes"
+
+["sitemap.lastmod-before-publication"]
+why = "A lastmod date that predates publication can mislead crawlers about freshness."
+fix = "Check lastmod against the last significant edit, allowing one day for date differences by default."
+source = "Google Search Central · Sitemap lastmod accuracy"
+url = "https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap"

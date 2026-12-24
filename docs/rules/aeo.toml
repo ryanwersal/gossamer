@@ -1,0 +1,215 @@
+["geo.bot-blocked"]
+why = "Robots.txt asks the named agent to skip this URL."
+fix = "Keep the block if intentional or allow this path for that agent."
+source = "IETF · Robots Exclusion Protocol"
+url = "https://www.rfc-editor.org/rfc/rfc9309.html"
+
+["geo.llms-missing"]
+why = "Agents looking at /llms.txt cannot find a site guide there."
+fix = "Publish a Markdown guide at /llms.txt if you want a site-wide index."
+source = "Jeremy Howard · llms.txt proposal"
+url = "https://llmstxt.org/"
+
+["geo.llms-empty"]
+why = "A blank llms.txt gives agents no information about the site."
+fix = "Start the file with an H1 naming the site."
+source = "Jeremy Howard · llms.txt proposal"
+url = "https://llmstxt.org/"
+
+["geo.llms-html"]
+why = "The response looks like HTML, so agents may miss the Markdown index."
+fix = "Serve the Markdown file at /llms.txt before applying HTML fallback routes."
+source = "Jeremy Howard · llms.txt proposal"
+url = "https://llmstxt.org/"
+
+["geo.llms-large"]
+why = "A long index can crowd out source material in an agent’s context window."
+fix = "Move details to linked pages or adjust Gossamer’s default budget of 100,000 bytes."
+source = "Jeremy Howard · llms.txt proposal"
+url = "https://llmstxt.org/"
+
+["geo.llms-title"]
+why = "Parsers rely on a single leading H1 to identify the site or project."
+fix = "Start llms.txt with one nonempty H1 and use lower levels for sections."
+source = "Jeremy Howard · llms.txt proposal"
+url = "https://llmstxt.org/"
+
+["geo.llms-summary"]
+why = "A short introduction helps agents decide whether the guide fits their task."
+fix = "Add an optional blockquote summarizing the project after the H1 and before any H2."
+source = "Jeremy Howard · llms.txt proposal"
+url = "https://llmstxt.org/"
+
+["geo.llms-base"]
+why = "An invalid or repeated base URL can cause agents to resolve relative links incorrectly."
+fix = "Before the first H2, keep at most one standalone Base URL line with an absolute HTTP or HTTPS URL."
+source = "Jeremy Howard · llms.txt proposal"
+url = "https://llmstxt.org/"
+
+["geo.llms-sections"]
+why = "Named sections help agents find related resources quickly."
+fix = "Group resources under H2 headings if the guide lists links."
+source = "Jeremy Howard · llms.txt proposal"
+url = "https://llmstxt.org/"
+
+["geo.llms-section-empty"]
+why = "Agents need a section name and a usable link to choose a resource."
+fix = "Give each H2 a name and a list with at least one working Markdown link."
+source = "Jeremy Howard · llms.txt proposal"
+url = "https://llmstxt.org/"
+
+["geo.llms-item"]
+why = "A list item without a Markdown link leaves agents without a destination to follow."
+fix = "Turn the resource name into a Markdown link in the list item."
+source = "Jeremy Howard · llms.txt proposal"
+url = "https://llmstxt.org/"
+
+["geo.llms-link"]
+why = "An unlabeled or unusable link makes it hard for agents to select a resource."
+fix = "Pair descriptive text with a relative path or full HTTP or HTTPS URL."
+source = "Jeremy Howard · llms.txt proposal"
+url = "https://llmstxt.org/"
+
+["geo.llms-duplicate"]
+why = "Repeated destinations take up space without giving agents another resource."
+fix = "Merge links with identical resolved URLs, including fragments, unless the repetition helps readers."
+source = "Jeremy Howard · llms.txt proposal"
+url = "https://llmstxt.org/"
+
+["answers.snippet-blocked"]
+why = "A robots directive prevents Google Search from showing a text snippet for this page."
+fix = "Remove nosnippet or the zero max-snippet limit if you want text previews."
+source = "Google Search Central · Snippet controls"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag"
+
+["answers.excluded-content"]
+why = "Google cannot use the marked main text in search snippets."
+fix = "Narrow data-nosnippet to the passages you intend to exclude."
+source = "Google Search Central · Snippet controls"
+url = "https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag"
+
+["answers.article-shell"]
+why = "Crawlers that skip scripts may miss the article body in the supplied HTML."
+fix = "Include the article body in the initial HTML response."
+source = "Google Search Central · JavaScript rendering"
+url = "https://developers.google.com/search/docs/crawling-indexing/javascript/javascript-seo-basics"
+
+["answers.empty-answer"]
+why = "Readers or parsers may find a question without its answer."
+fix = "Fill in the answer body or link the FAQ question to an answer with acceptedAnswer."
+source = "Schema.org · Question and answer properties"
+url = "https://schema.org/Question"
+
+["answers.section-links"]
+why = "Missing fragment targets make individual questions harder to share."
+fix = "When the main content has two or more H2 or H3 questions, give each a unique id."
+source = "WHATWG · HTML fragment navigation"
+url = "https://html.spec.whatwg.org/multipage/browsing-the-web.html#scroll-to-the-fragment"
+
+["answers.date-order"]
+why = "A modification date before publication can mislead readers about article freshness."
+fix = "Correct the publication and modification timestamps in the article metadata."
+source = "Google Search Central · Article structured data"
+url = "https://developers.google.com/search/docs/appearance/structured-data/article"
+
+["answers.author-identity"]
+why = "Parsers may struggle to identify the author listed in the article metadata."
+fix = "Add the author’s name to the author object in the article JSON-LD."
+source = "Google Search Central · Article structured data"
+url = "https://developers.google.com/search/docs/appearance/structured-data/article"
+
+["markdown.alternate-broken"]
+why = "An HTTP error may prevent agents from fetching the advertised Markdown export."
+fix = "Repair the export or update the alternate link."
+source = "Jeremy Howard · llms.txt proposal"
+url = "https://llmstxt.org/"
+
+["markdown.alternate-format"]
+why = "An incompatible media type or apparent HTML can confuse Markdown clients even with HTTP 200."
+fix = "Serve the Markdown body with a text/markdown Content-Type."
+source = "IETF · Markdown media type"
+url = "https://www.rfc-editor.org/rfc/rfc7763.html"
+
+["markdown.canonical-mismatch"]
+why = "Conflicting canonical URLs give crawlers mixed signals about which version to prefer."
+fix = "Align the Markdown canonical Link header with the HTML canonical if both represent the same content."
+source = "Google Search Central · Canonical URLs"
+url = "https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls"
+
+["markdown.html-fallback"]
+why = "The response looks like a full HTML page to clients expecting Markdown."
+fix = "Route the Markdown URL to the export before applying the HTML fallback."
+source = "Cloudflare · Markdown for Agents"
+url = "https://developers.cloudflare.com/fundamentals/reference/markdown-for-agents/"
+
+["markdown.empty"]
+why = "The rendered export gives agents no readable text or image descriptions."
+fix = "Include the page text or meaningful image descriptions in the Markdown export."
+source = "Cloudflare · Markdown for Agents"
+url = "https://developers.cloudflare.com/fundamentals/reference/markdown-for-agents/"
+
+["markdown.boilerplate"]
+why = "Agents may see only a title or a placeholder such as a sign-in prompt."
+fix = "Restore the missing body if the export is meant to be public."
+source = "Cloudflare · Markdown for Agents"
+url = "https://developers.cloudflare.com/fundamentals/reference/markdown-for-agents/"
+
+["markdown.encoding"]
+why = "NUL or replacement characters can indicate text was lost during conversion."
+fix = "Compare the export with the original and correct any decoding errors."
+source = "CommonMark · NUL replacement"
+url = "https://spec.commonmark.org/0.31.2/#insecure-characters"
+
+["markdown.title"]
+why = "A single descriptive H1 helps readers identify the document."
+fix = "Use one nonempty H1 for the title and lower levels for sections."
+source = "markdownlint · Single document title"
+url = "https://github.com/DavidAnson/markdownlint/blob/main/doc/md025.md"
+
+["markdown.heading"]
+why = "Blank subheadings or skipped levels can confuse readers navigating the outline."
+fix = "Name each subsection and avoid skipping levels when nesting sections outside llms.txt."
+source = "W3C · Heading structure"
+url = "https://www.w3.org/WAI/tutorials/page-structure/headings/"
+
+["markdown.title-mismatch"]
+why = "A Markdown H1 that differs from both the inferred HTML page’s H1 and title may signal a stale export."
+fix = "If the pages correspond, match the Markdown H1 to the HTML heading or title."
+source = "Jeremy Howard · llms.txt proposal"
+url = "https://llmstxt.org/"
+
+["markdown.llms-broken"]
+why = "A failed request suggests agents may be unable to fetch a resource listed in llms.txt."
+fix = "Retest the destination with the intended access before replacing the link."
+source = "Jeremy Howard · llms.txt proposal"
+url = "https://llmstxt.org/"
+
+["markdown.llms-stale"]
+why = "Following a redirect from llms.txt costs agents another request."
+fix = "Link directly to the final URL if the move is permanent."
+source = "IETF · HTTP redirection"
+url = "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4"
+
+["aeo.access"]
+why = "Robots.txt gives the agent different crawl instructions than Gossamer expects for this URL."
+fix = "Align the matching path rule or the agent expectation with your intended policy."
+source = "IETF · Robots Exclusion Protocol"
+url = "https://www.rfc-editor.org/rfc/rfc9309.html"
+
+["aeo.content-signal"]
+why = "A content signal tells agents your preference for a specific use without changing crawl access."
+fix = "Confirm the reported preference matches your intent for that use."
+source = "Cloudflare · Content signals in robots.txt"
+url = "https://developers.cloudflare.com/bots/additional-configurations/managed-robots-txt/"
+
+["aeo.content-signal-conflict"]
+why = "Agents see both yes and no for the same use within one scope."
+fix = "Keep one consistent value for that use and scope wherever it appears."
+source = "Cloudflare · Content-Signal header"
+url = "https://developers.cloudflare.com/fundamentals/reference/markdown-for-agents/"
+
+["aeo.access-config"]
+why = "Invalid agent settings can leave Gossamer checking the wrong crawl policy."
+fix = "In the aeo.access agents table, give each agent a quoted value of allow, block or ignore."
+source = "TOML · Table syntax"
+url = "https://toml.io/en/v1.1.0#table"
