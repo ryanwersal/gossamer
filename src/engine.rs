@@ -82,6 +82,7 @@ pub fn rules() -> Vec<Rule> {
         links::RULES,
         local::RULES,
         discovery::RULES,
+        freshness::RULES,
         snippet::RULES,
     ]
     .iter()
@@ -119,7 +120,13 @@ fn markdown_body(url: &Url, file: &Download) -> bool {
     }
 }
 
-fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis {
+fn analyze(
+    url: &Url,
+    file: &Download,
+    body: &str,
+    policy: &Policy,
+    lastmod: Option<&str>,
+) -> Analysis {
     let mut response = file.response.clone();
     let mut issues = vec![];
     let mut links = vec![];
@@ -171,6 +178,13 @@ fn analyze(url: &Url, file: &Download, body: &str, policy: &Policy) -> Analysis 
         page.links.extend(css::extract(url, &html));
         page.noindex |= header_noindex;
         issues.append(&mut findings);
+        if let Some(date) = lastmod
+            && status == 200
+            && page.canonical.as_ref() == Some(url)
+            && !issues.iter().any(|f| f.rule == "canonical.multiple")
+        {
+            issues.extend(freshness::analyze(url, &html, date, &policy.options));
+        }
         issues.extend(snippet::analyze(url, &page, &policy.options));
         policy.check(url, &html, &mut issues);
         if policy.plugin_enabled(aeo::NAME) {
@@ -384,10 +398,11 @@ impl Audit {
             alternates: BTreeMap::new(),
         };
         db.visit(|url, file, rendered| {
-            let mut result = analyze(&url, &file, &file.body, policy);
+            let lastmod = scope.lastmod.get(&url).map(String::as_str);
+            let mut result = analyze(&url, &file, &file.body, policy, lastmod);
             if let Some(dom) = rendered {
                 audit.rendered += 1;
-                result.rendered(&url, analyze(&url, &file, &dom, policy));
+                result.rendered(&url, analyze(&url, &file, &dom, policy, None));
             }
             if policy.plugin_enabled(aeo::NAME) && markdown_body(&url, &file) {
                 audit.markdown.insert(url.clone(), file.body);
@@ -509,8 +524,9 @@ impl Worker<'_> {
             self.http.fetch(&url, markdown).await
         };
         let policy = Arc::clone(self.policy);
+        let lastmod = self.scope.lastmod.get(&url).cloned();
         Ok(tokio::task::spawn_blocking(move || {
-            let result = analyze(&url, &file, &file.body, &policy);
+            let result = analyze(&url, &file, &file.body, &policy, lastmod.as_deref());
             Document {
                 url,
                 file,
@@ -561,7 +577,7 @@ impl Worker<'_> {
                 let policy = Arc::clone(self.policy);
                 return Ok(tokio::task::spawn_blocking(move || {
                     doc.result
-                        .rendered(&doc.url, analyze(&doc.url, &doc.file, &dom, &policy));
+                        .rendered(&doc.url, analyze(&doc.url, &doc.file, &dom, &policy, None));
                     doc.rendered = Some(dom);
                     doc
                 })

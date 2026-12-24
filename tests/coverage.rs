@@ -72,7 +72,7 @@ async fn crawl(
                 sleep(Duration::from_millis(100)).await;
                 respond(slow.0, 200, slow.1).await;
             } else {
-                respond(socket, status, body).await;
+                respond(socket, status, &body.replace("$ROOT", root.as_str())).await;
             }
         }
     };
@@ -81,6 +81,44 @@ async fn crawl(
         _ = server => unreachable!(),
         _ = sleep(Duration::from_secs(10)) => panic!("crawl timed out"),
     }
+}
+
+#[tokio::test]
+async fn lastmod_and_publication_evidence_survive_replay_and_retuning() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("audit.db");
+    let routes = [
+        (
+            "/sitemap.xml",
+            "<urlset><url><loc>$ROOT</loc><lastmod>2026-01-30</lastmod></url></urlset>",
+        ),
+        (
+            "/",
+            r#"<link rel="canonical" href="$ROOT">
+           <meta property="article:published_time" content="2026-02-02">
+           <script type="application/ld+json">{"@graph":[{"@type":"Article",
+             "mainEntityOfPage":{"@id":"$ROOT"},"datePublished":"2026-02-02",
+             "dateModified":"2026-02-02"}]}</script>
+           <time datetime="2026-02-02">February 2</time>"#,
+        ),
+    ];
+    let mut live = crawl(Crawl::default(), Some(&path), "", &routes).await?;
+    let (options, _, links, policy) = Config::default().compile(&engine::rules())?;
+    let mut replay = Audit::replay(&path, &options, &policy)?;
+    live.finish(&policy, &links).await?;
+    replay.finish(&policy, &links).await?;
+    let id = "sitemap.lastmod-before-publication";
+    let issue = live.findings.iter().find(|f| f.rule == id).unwrap();
+    assert_eq!(issue.severity, "warn");
+    assert!(issue.evidence.contains("3 days"));
+    assert!(replay.findings.contains(issue));
+
+    let config: Config = toml::from_str(&format!("[rules.'{id}']\ngrace_days=3"))?;
+    let (_, _, _, policy) = config.compile(&engine::rules())?;
+    let mut relaxed = Audit::replay(&path, &options, &policy)?;
+    relaxed.finish(&policy, &links).await?;
+    assert!(!relaxed.findings.iter().any(|f| f.rule == id));
+    Ok(())
 }
 
 #[tokio::test]
