@@ -117,6 +117,22 @@ pub const RULES: &[Rule] = &[
         "A language alternative declares another canonical URL.",
     ),
     Rule::new(
+        "redirect.broken-target",
+        "error",
+        "A same-origin redirect ends at a recorded HTTP 404 or 410.",
+    ),
+    Rule::new(
+        "redirect.invalid-target",
+        "warn",
+        "A redirect has no usable HTTP(S) Location.",
+    ),
+    Rule::new(
+        "link.noncanonical",
+        "info",
+        "Review internal links to pages that declare another verified canonical URL.",
+    )
+    .optional(),
+    Rule::new(
         "redirect.chain",
         "warn",
         "A redirect leads to another redirect.",
@@ -204,6 +220,78 @@ pub(crate) fn report_redirect(status: u16, options: &Options) -> bool {
             || !enabled(options, "redirect.internal-link", "permanent_only"))
 }
 
+pub(crate) fn location(response: &Response) -> Option<&Url> {
+    if response
+        .headers
+        .get("location")
+        .is_some_and(|value| value.trim().is_empty())
+    {
+        return None;
+    }
+    response
+        .location
+        .as_ref()
+        .filter(|target| http::safe(target))
+}
+
+pub(crate) fn redirect_destinations(root: &Url, site: &Site) -> BTreeMap<Url, Url> {
+    resolve_redirects(root, site, None)
+}
+
+fn resolve_redirects(root: &Url, site: &Site, findings: Option<&mut Vec<Finding>>) -> Edges {
+    let origin = root.origin();
+    let mut edges = Edges::new();
+    for (url, response) in &site.responses {
+        if http::is_redirect(response.status)
+            && response.error.is_none()
+            && http::safe(url)
+            && url.origin() == origin
+            && !site.robots_blocked.contains(url)
+            && let Some(target) = location(response)
+            && target.origin() == origin
+        {
+            edges.insert(key(url), key(target));
+        }
+    }
+    let mut resolved = paths(&edges, "redirect.chain", "redirect.loop", findings);
+    // A path can stop at an uncaptured URL or at a redirect in a cycle.
+    resolved.retain(|_, end| {
+        !site.robots_blocked.contains(end)
+            && site.responses.get(end).is_some_and(|r| {
+                r.error.is_none() && (200..=599).contains(&r.status) && !http::is_redirect(r.status)
+            })
+    });
+    resolved
+}
+
+fn verified_alias<'a>(href: &Url, alias: &'a Response, site: &Site) -> Option<&'a Url> {
+    let page = alias.page.as_ref()?;
+    let canonical = page.canonical.as_ref()?;
+    if canonical == href
+        || page.noindex
+        || alias.status != 200
+        || canonical.origin() != href.origin()
+    {
+        return None;
+    }
+    for url in [href, canonical] {
+        if url.query().is_some()
+            || url.fragment().is_some()
+            || !http::safe(url)
+            || site.robots_blocked.contains(url)
+        {
+            return None;
+        }
+    }
+    let dest = site.responses.get(canonical)?;
+    let final_page = dest.page.as_ref()?;
+    (dest.status == 200
+        && dest.error.is_none()
+        && !final_page.noindex
+        && final_page.canonical.as_ref() == Some(canonical))
+    .then_some(canonical)
+}
+
 pub fn analyze(root: &Url, site: &Site, options: &Options) -> Vec<Finding> {
     analyze_with_coverage(root, site, options, true)
 }
@@ -215,6 +303,15 @@ pub fn analyze_with_coverage(
     options: &Options,
     complete: bool,
 ) -> Vec<Finding> {
+    analyze_site(root, site, options, complete).0
+}
+
+pub(crate) fn analyze_site(
+    root: &Url,
+    site: &Site,
+    options: &Options,
+    complete: bool,
+) -> (Vec<Finding>, Edges) {
     let origin = root.origin();
     let responses: Responses = site
         .responses
@@ -244,20 +341,22 @@ pub fn analyze_with_coverage(
             .all(|page| page.noindex);
 
     let mut findings = Vec::new();
-    let mut redirects_to = Edges::new();
     let mut canonicals = Edges::new();
     let mut navigation = BTreeMap::new();
     let mut indexable = BTreeSet::new();
     for (url, response) in &responses {
         let listed = sitemap.contains(url);
         if http::is_redirect(response.status) {
-            if let Some(target) = response.location.as_ref().map(key) {
+            if let Some(target) = location(response) {
                 if listed {
-                    findings.push(Finding::new(url, "sitemap.redirect", &target));
+                    findings.push(Finding::new(url, "sitemap.redirect", target_label(target)));
                 }
-                if target.origin() == origin {
-                    redirects_to.insert(url.clone(), target);
-                }
+            } else if http::safe(url) && !site.robots_blocked.contains(url) {
+                findings.push(Finding::new(
+                    url,
+                    "redirect.invalid-target",
+                    format!("HTTP {}: no usable Location", response.status),
+                ));
             }
             continue;
         }
@@ -276,7 +375,18 @@ pub fn analyze_with_coverage(
                 findings.push(Finding::new(
                     url,
                     "redirect.internal-link",
-                    redirect_evidence(&link.url, dest.status, dest.location.as_ref()),
+                    redirect_evidence(&link.url, dest.status, location(dest)),
+                ));
+            } else if response.status == 200
+                && !page.noindex
+                && target != *url
+                && let Some(canonical) = verified_alias(&link.url, dest, site)
+                && reported.insert(&link.url)
+            {
+                findings.push(Finding::new(
+                    url,
+                    "link.noncanonical",
+                    format!("{target} declares {canonical}"),
                 ));
             }
             if target != *url {
@@ -319,17 +429,27 @@ pub fn analyze_with_coverage(
         languages(url, page, &responses, &mut findings);
     }
 
-    let destinations = paths(
-        &redirects_to,
-        "redirect.chain",
-        "redirect.loop",
-        &mut findings,
-    );
+    let destinations = resolve_redirects(root, site, Some(&mut findings));
+    for (start, end) in &destinations {
+        let status = site.responses[end].status;
+        if matches!(status, 404 | 410) {
+            findings.push(Finding::new(
+                start,
+                "redirect.broken-target",
+                format!(
+                    "{} (HTTP {}) ends at {} (HTTP {status})",
+                    target_label(start),
+                    responses[start].status,
+                    target_label(end)
+                ),
+            ));
+        }
+    }
     paths(
         &canonicals,
         "canonical.chain",
         "canonical.loop",
-        &mut findings,
+        Some(&mut findings),
     );
     let root = key(root);
     let mut linked = BTreeSet::new();
@@ -380,7 +500,7 @@ pub fn analyze_with_coverage(
     }
     duplicates(&responses, &indexable, options, &mut findings);
     findings.sort_unstable();
-    findings
+    (findings, destinations)
 }
 
 fn click_depths(
@@ -407,7 +527,12 @@ fn click_depths(
 }
 
 // Each URL has at most one successor. Cache completed paths to avoid walking shared tails again.
-fn paths(edges: &Edges, chain_rule: &str, loop_rule: &str, findings: &mut Vec<Finding>) -> Edges {
+fn paths(
+    edges: &Edges,
+    chain_rule: &str,
+    loop_rule: &str,
+    mut findings: Option<&mut Vec<Finding>>,
+) -> Edges {
     let mut resolved = Edges::new();
     for start in edges.keys() {
         let mut path = Vec::new();
@@ -422,11 +547,13 @@ fn paths(edges: &Edges, chain_rule: &str, loop_rule: &str, findings: &mut Vec<Fi
             }
             if let Some(index) = positions.insert(current, path.len()) {
                 for member in path.drain(index..) {
-                    findings.push(Finding::new(
-                        member,
-                        loop_rule,
-                        format!("Points to {} in cycle", edges[member]),
-                    ));
+                    if let Some(out) = &mut findings {
+                        out.push(Finding::new(
+                            member,
+                            loop_rule,
+                            format!("Points to {} in cycle", target_label(&edges[member])),
+                        ));
+                    }
                     resolved.insert(Url::clone(member), current.clone());
                 }
                 break current.clone();
@@ -436,8 +563,10 @@ fn paths(edges: &Edges, chain_rule: &str, loop_rule: &str, findings: &mut Vec<Fi
         };
         for url in path {
             let next = &edges[url];
-            if let Some(after) = edges.get(next) {
-                findings.push(Finding::new(
+            if let Some(out) = &mut findings
+                && let Some(after) = edges.get(next)
+            {
+                out.push(Finding::new(
                     url,
                     chain_rule,
                     format!("{} -> {}", target_label(next), target_label(after)),
@@ -721,6 +850,195 @@ mod tests {
                 "https://example.org/invalid (HTTP 301, no usable Location)",
                 "https://example.org/old#start (HTTP 301 -> https://example.org/new?[redacted]#end)",
             ]
+        );
+    }
+
+    #[test]
+    fn verified_redirects_report_only_terminal_missing_or_gone_responses() {
+        let mut site = Site::default();
+        redirect(&mut site, "/a", "/old#section");
+        redirect(&mut site, "/b", "/old");
+        redirect(&mut site, "/old", "/missing?token=secret#end");
+        site.responses.get_mut(&url("/old")).unwrap().status = 308;
+        let mut expected = Edges::new();
+        for start in ["/a", "/b", "/old"] {
+            expected.insert(url(start), url("/missing?token=secret"));
+        }
+        for (path, status) in [
+            ("/missing?token=secret", 404),
+            ("/gone", 410),
+            ("/ok", 200),
+            ("/busy", 503),
+            ("/login", 401),
+            ("/limited", 429),
+        ] {
+            site.responses.insert(
+                url(path),
+                Response {
+                    status,
+                    ..Response::default()
+                },
+            );
+            if status != 404 {
+                let start = format!("/to{path}");
+                redirect(&mut site, &start, path);
+                expected.insert(url(&start), url(path));
+            }
+        }
+        assert_eq!(redirect_destinations(&url("/"), &site), expected);
+        let f = analyze(&url("/"), &site, &Options::new());
+        assert_eq!(affected(&f, "redirect.chain"), [url("/a"), url("/b")]);
+        assert_eq!(
+            affected(&f, "redirect.broken-target"),
+            [url("/a"), url("/b"), url("/old"), url("/to/gone")]
+        );
+        assert!(f.iter().all(|item| !item.evidence.contains("secret")));
+        assert!(f.iter().any(|item| item.rule == "redirect.broken-target"
+            && item.evidence
+                == "https://example.org/old (HTTP 308) ends at https://example.org/missing (HTTP 404)"));
+        assert!(f.iter().any(|item| item.rule == "redirect.broken-target"
+            && item.evidence == "https://example.org/a (HTTP 301) ends at https://example.org/missing (HTTP 404)"));
+    }
+
+    #[test]
+    fn incomplete_or_unsafe_redirects_never_confirm_a_destination() {
+        let mut site = Site::default();
+        for (start, end) in [
+            ("/in", "/loop"),
+            ("/loop", "/loop"),
+            ("/unknown", "/unseen"),
+            ("/off", "https://other.test/back"),
+            ("https://other.test/back", "/dead"),
+            ("/unsafe", "https://user:secret@example.org/dead"),
+            ("/blocked", "/dead"),
+            ("/via", "/blocked"),
+            ("/restricted", "/private"),
+            ("/fetch", "/error"),
+            ("/blank", "/blank"),
+            ("https://user:secret@example.org/start", "/dead"),
+        ] {
+            redirect(&mut site, start, end);
+        }
+        site.responses
+            .get_mut(&url("/blank"))
+            .unwrap()
+            .headers
+            .insert("location".into(), " ".into());
+        site.responses.insert(
+            url("/invalid"),
+            Response {
+                status: 302,
+                ..Response::default()
+            },
+        );
+        site.robots_blocked
+            .extend([url("/blocked"), url("/private")]);
+        for target in [
+            "/dead",
+            "/private",
+            "https://user:secret@example.org/dead",
+            "/error",
+        ] {
+            site.responses.insert(
+                url(target),
+                Response {
+                    status: 404,
+                    error: (target == "/error").then(|| "failure".into()),
+                    ..Response::default()
+                },
+            );
+        }
+        assert!(redirect_destinations(&url("/"), &site).is_empty());
+        let f = analyze(&url("/"), &site, &Options::new());
+        assert_eq!(
+            affected(&f, "redirect.invalid-target"),
+            [url("/blank"), url("/invalid"), url("/unsafe")]
+        );
+        assert!(affected(&f, "redirect.broken-target").is_empty());
+        assert_eq!(affected(&f, "redirect.loop"), [url("/loop")]);
+    }
+
+    #[test]
+    fn noncanonical_links_require_a_verified_self_canonical_and_distinct_plain_hrefs() {
+        let mut site = Site::default();
+        let source = page(&[
+            "/alias",
+            "/alias",
+            "/other",
+            "/hidden",
+            "/unverified",
+            "/chain",
+            "/query",
+            "/fragment",
+            "/outside",
+            "/missing",
+            "/to-hidden",
+        ]);
+        add(&mut site, "/", source.clone());
+        add(&mut site, "/second", page(&["/alias"]));
+        add(
+            &mut site,
+            "/excluded",
+            Page {
+                noindex: true,
+                ..source
+            },
+        );
+        add(
+            &mut site,
+            "/variants",
+            page(&["/alias#part", "/alias?sort=name"]),
+        );
+        for (path, canonical) in [
+            ("/alias", "/final"),
+            ("/other", "/final"),
+            ("/alias?sort=name", "/final"),
+            ("/hidden", "/final"),
+            ("/to-hidden", "/private"),
+            ("/private", "/private"),
+            ("/unverified", "/plain"),
+            ("/chain", "/alias"),
+            ("/query", "/final?query"),
+            ("/fragment", "/final#part"),
+            ("/outside", "https://other.test/"),
+            ("https://other.test/", "https://other.test/"),
+            ("/missing", "/unknown"),
+            ("/final", "/final"),
+            ("/final?query", "/final?query"),
+        ] {
+            add(
+                &mut site,
+                path,
+                Page {
+                    canonical: Some(url(canonical)),
+                    noindex: matches!(path, "/private" | "/hidden"),
+                    ..Page::default()
+                },
+            );
+        }
+        add(&mut site, "/plain", page(&[]));
+        let f = analyze(&url("/"), &site, &Options::new());
+        let pairs: Vec<_> = f
+            .iter()
+            .filter(|f| f.rule == "link.noncanonical")
+            .map(|f| (url(&f.url), f.evidence.as_str()))
+            .collect();
+        let alias = "https://example.org/alias declares https://example.org/final";
+        assert_eq!(
+            pairs,
+            [
+                (url("/"), alias),
+                (
+                    url("/"),
+                    "https://example.org/other declares https://example.org/final"
+                ),
+                (url("/second"), alias),
+            ]
+        );
+        assert!(
+            RULES
+                .iter()
+                .any(|r| r.id == "link.noncanonical" && !r.recommended && r.severity == "info")
         );
     }
 

@@ -43,21 +43,41 @@ that answer together. Use an explicit empty array for an answer without citation
 
 Owned URLs share the root scheme, host and effective port. Subdomains are
 separate. Paths outside the root directory still count. URL parsing normalizes
-hosts and default ports. Fragments are ignored. Queries and trailing slashes
+hosts and default ports. Matching and crawl lookup ignore fragments. Findings
+retain the cited source, including its fragment. Queries and trailing slashes
 remain significant. External citations are excluded from page checks.
 
 | Rule | Default | Condition |
 |---|---|---|
 | `citation.missing` | warn | No owned URL in the answer. Reported on the first sorted expected URL or the root. |
 | `citation.wrong-destination` | warn | Owned URLs exist but none match any expected page. Reported on each owned URL. |
-| `citation.broken` | error | HTTP 4xx or 5xx except 401, 403 and 429. |
+| `citation.broken` | error | HTTP 4xx except 401, 403, 408 and 429. |
 | `citation.redirect` | warn | HTTP 301, 302, 303, 307 or 308. |
 | `citation.noindex` | warn | A successfully parsed 2xx page has the noindex flag. |
-| `citation.unverified` | info | No crawl entry, restricted access, rate limiting, unparsed success or otherwise unusable response. |
+| `citation.unverified` | info | Missing or unusable capture, restricted access, rate limiting, HTTP 5xx or unparsed success. |
 
-Checks use the directly cited URL. Redirects and canonical tags do not substitute
-for expected URLs. A redirect target is not checked unless separately cited.
-A crawl error reflects the snapshot and may be transient.
+## Redirects and expected pages
+
+By default, the cited URL itself must match one of the expected pages. To
+also accept an expected page reached through captured redirects, set
+
+```toml
+[rules."citation.wrong-destination"]
+resolve_redirects = true
+```
+
+For example, if an answer cites `/old` and the expected URL is `/guide`,
+a redirect from `/old` to a working `/guide` produces both `citation.redirect`
+and `citation.wrong-destination` by default. With this setting, only
+`citation.redirect` remains. The final page must be a successfully parsed
+2xx response without `noindex`. Canonical tags never substitute for citations.
+
+Both modes check the final response and report problems on the original
+citation. A redirect to a 404 or 410 adds `citation.broken`. A redirect to a
+noindex page adds `citation.noindex`. A loop, uncaptured hop, robots exclusion,
+unusable Location or hop outside the root origin adds `citation.unverified`.
+An owned redirect still counts as an owned citation. Checks use only recorded
+same-origin responses and redact redirect target queries from the trace.
 
 ## CI baselines
 

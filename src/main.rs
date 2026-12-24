@@ -299,6 +299,7 @@ async fn run() -> Result<bool> {
             f
         }
         command => {
+            let observations = cli.citations.map(fs::read_to_string).transpose()?;
             let mut audit = match command {
                 Command::Lint { snapshot } => Audit::replay(&snapshot, &crawl, &policy)?,
                 Command::Crawl {
@@ -330,14 +331,9 @@ async fn run() -> Result<bool> {
                 }
                 _ => unreachable!(),
             };
-            if let Some(path) = cli.citations {
-                audit.findings.extend(gossamer::aeo::citations::analyze(
-                    &audit.root,
-                    &audit.site,
-                    &fs::read_to_string(path)?,
-                )?);
-            }
-            audit.finish(&policy, &probes).await?;
+            audit
+                .finish_with_citations(&policy, &probes, observations.as_deref())
+                .await?;
             eprintln!(
                 "{} URLs, {} rendered, {:.2}s",
                 audit.site.responses.len(),

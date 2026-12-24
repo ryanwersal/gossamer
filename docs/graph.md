@@ -113,7 +113,37 @@ standalone `check` command has no crawl origin. `http.redirect` describes
 the responding URL separately. If upgrading from URL-only evidence,
 review these findings once before refreshing a [baseline](report.md#comparing-runs).
 
+## Links to noncanonical pages
+
+Enable `link.noncanonical` for an informational review of internal navigation.
+
+```toml
+[rules."link.noncanonical"]
+severity = "info"
+```
+
+Each referring page gets one finding per distinct href that points to an
+alias. The evidence names the alias and its declared canonical. All three
+pages must be same-origin HTTP 200 HTML without `noindex`. The canonical
+destination must explicitly declare itself canonical. Links and canonical
+targets with queries or fragments are skipped. Review navigation context
+before changing a link. An alias can preserve a visitor's place in a course.
+
 ## Redirect chains and canonicals
+
+`redirect.broken-target` reports an error on each redirect that ends at a
+captured HTTP 404 or 410, even if the redirect has no incoming links.
+For example, when `/old` redirects to `/intermediate`, which redirects to
+`/gone` (410), both redirects receive a finding. Evidence shows the starting
+and final URL paths and statuses. Queries participate in lookup but are
+omitted from this evidence. Fragments do not change the HTTP response.
+
+`redirect.invalid-target` warns on the redirect itself when its Location is
+missing, blank, malformed or unsafe. A valid external redirect stops the
+check. Loops, robots exclusions, failed fetches and uncaptured hops leave
+the final status unknown. A 5xx response does not establish that a page
+is gone. These checks use recorded responses and make no requests.
+
 
 `canonical.redirect` and `canonical.noindex` identify unsuitable canonical targets.
 

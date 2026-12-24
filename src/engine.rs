@@ -507,14 +507,29 @@ impl Audit {
     }
 
     pub async fn finish(&mut self, policy: &Policy, links: &links::Config) -> Result<()> {
+        self.finish_with_citations(policy, links, None).await
+    }
+
+    pub async fn finish_with_citations(
+        &mut self,
+        policy: &Policy,
+        links: &links::Config,
+        citations: Option<&str>,
+    ) -> Result<()> {
         let complete = discovery::sitemaps_complete(&self.findings);
-        self.findings.extend(graph::analyze_with_coverage(
-            &self.root,
-            &self.site,
-            &policy.options,
-            complete,
-        ));
+        let (graph, destinations) =
+            graph::analyze_site(&self.root, &self.site, &policy.options, complete);
+        self.findings.extend(graph);
         if policy.plugin_enabled(aeo::NAME) {
+            if let Some(observations) = citations {
+                self.findings.extend(aeo::citations::analyze_resolved(
+                    &self.root,
+                    &self.site,
+                    observations,
+                    &policy.options,
+                    &destinations,
+                )?);
+            }
             self.findings.extend(aeo::markdown::check_alternates(
                 &self.alternates,
                 &self.site,
