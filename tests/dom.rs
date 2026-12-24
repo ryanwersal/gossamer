@@ -71,7 +71,7 @@ async fn replay_with(config: Config, raw: &str, dom: &str) -> anyhow::Result<Aud
     for slug in ["help", "guide", "about", "isolated"] {
         db.save(&root.join(slug)?, &html(&format!("<h1>{slug}</h1>")), None)?;
     }
-    db.finish(None, "", &[])?;
+    db.finish(config.crawl.production_origin.as_ref(), "", &[])?;
     let (crawl, _, links, policy) = config.compile(&engine::rules())?;
     let mut audit = Audit::replay(&path, &crawl, &policy)?;
     audit.finish(&policy, &links).await?;
@@ -90,6 +90,12 @@ async fn replay_detects_equal_count_link_changes_and_keeps_both_routes() -> anyh
     )
     .await?;
     assert_eq!(audit.rendered, 1);
+    assert!(
+        !audit
+            .findings
+            .iter()
+            .any(|f| f.rule == "render.no-raw-inlinks")
+    );
     assert!(
         !audit
             .findings
@@ -247,6 +253,88 @@ async fn image_only_navigation_is_still_a_rendered_destination() -> anyhow::Resu
             .findings
             .iter()
             .any(|f| f.rule == "render.link-added" && f.evidence == "https://example.test/guide")
+    );
+    Ok(())
+}
+
+async fn incoming_links(capped: bool) -> anyhow::Result<Audit> {
+    let root = Url::parse("https://example.test/")?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("site.db");
+    let db = Snapshot::create(&path, &root, &Default::default(), &[])?;
+    let save = |slug: &str, status, body: &str, dom: Option<&str>| -> anyhow::Result<()> {
+        db.save(
+            &root.join(slug)?,
+            &Download {
+                response: Response {
+                    status,
+                    headers: [("content-type".into(), "text/html".into())].into(),
+                    ..Default::default()
+                },
+                body: body.into(),
+            },
+            dom,
+        )
+    };
+    save(
+        "/",
+        200,
+        "<p>Start</p>",
+        Some(
+            r#"
+        <a href="/guide#top">Guide</a><a href="/help">Help</a>
+        <a href="/hidden">Hidden</a><a href="/alias">Alias</a>
+        <a href="/missing">Missing</a><a href="/uncaptured">Unknown</a>"#,
+        ),
+    )?;
+    save(
+        "/second",
+        200,
+        r#"<a href="/help#faq">FAQ</a><a href="/guide?q=1">Other</a>"#,
+        Some(r#"<a href="/guide#end">Guide</a>"#),
+    )?;
+    save("/guide", 200, r##"<a href="#top">Top</a>"##, None)?;
+    save("/help", 200, "Help", None)?;
+    save("/hidden", 200, "<meta name=robots content=noindex>", None)?;
+    save("/alias", 200, "<link rel=canonical href=/guide>", None)?;
+    save("/missing", 404, "Missing", None)?;
+    let limits = capped.then(|| gossamer::Finding::new(&root, "crawl.limit", "5"));
+    db.finish(None, "", limits.as_slice())?;
+    let config: Config = toml::from_str("[rules]\npreset='none'\n'render.no-raw-inlinks'='info'")?;
+    let (crawl, _, links, policy) = config.compile(&engine::rules())?;
+    let mut audit = Audit::replay(&path, &crawl, &policy)?;
+    audit.finish(&policy, &links).await?;
+    Ok(audit)
+}
+
+#[tokio::test]
+async fn raw_inlinks_are_checked_across_the_capture() -> anyhow::Result<()> {
+    let audit = incoming_links(false).await?;
+    assert_eq!(audit.findings.len(), 1);
+    assert_eq!(audit.findings[0].url, "https://example.test/guide");
+    assert_eq!(audit.findings[0].rule, "render.no-raw-inlinks");
+
+    assert!(incoming_links(true).await?.findings.is_empty());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn mapped_captures_skip_raw_inlink_inference() -> anyhow::Result<()> {
+    let audit = replay_with(
+        toml::from_str(
+            "[crawl]\nproduction_origin='https://production.test/'\n[rules]\npreset='all'",
+        )?,
+        "<a href='https://production.test/guide'>Guide</a>",
+        "<a href='/guide'>Guide</a>",
+    )
+    .await?;
+    assert!(audit.findings.iter().any(|f| f.rule == "render.link-added"));
+    assert!(
+        !audit
+            .findings
+            .iter()
+            .any(|f| f.rule == "render.no-raw-inlinks")
     );
     Ok(())
 }

@@ -65,6 +65,19 @@ These observations describe one page at capture time. They do not establish
 whether a destination is reachable elsewhere. The rules make no extra requests
 and leave the combined crawl graph unchanged.
 
+Enable `"render.no-raw-inlinks" = "info"` under `[rules]` to find destinations
+reached by a rendered link where no other captured page linked to the same URL
+in its original HTML. This optional check works independently of
+`render.link-added`. It reports each same-origin destination once and requires
+a parsed HTTP 200 page. The selected page metadata must allow indexing and
+have either a self-canonical or no canonical.
+Self-links do not count. Fragments are ignored and queries remain distinct.
+
+The check skips crawls that reached `crawl.limit` and captures with
+`production_origin`, where URL rewriting can merge distinct destinations.
+A finding describes only the pages captured in this crawl. Excluded or
+uncaptured pages may still contain incoming links.
+
 Library callers can use `render::render_when(&url, timeout_secs, Some(selector), fetch)`.
 After a successful navigation commit, a deadline reached while waiting for
 blocking resources or the selector returns `Ok(None)`. Keep the raw HTML in

@@ -70,6 +70,12 @@ pub const RULES: &[Rule] = &[
         "Internal navigation destination appears only in the original HTML",
     )
     .optional(),
+    Rule::new(
+        "render.no-raw-inlinks",
+        "info",
+        "Rendered navigation reaches a page with no incoming links observed in captured HTML",
+    )
+    .optional(),
 ];
 
 pub fn rules() -> Vec<Rule> {
@@ -280,6 +286,67 @@ impl Analysis {
 }
 
 impl Audit {
+    fn check_raw_inlinks(&mut self, policy: &Policy) {
+        use url::Position::AfterQuery;
+
+        let mut added = HashSet::new();
+        for finding in &self.findings {
+            match finding.rule.as_str() {
+                "crawl.limit" => return,
+                "render.link-added" => {
+                    added.insert((finding.url.as_str(), finding.evidence.as_str()));
+                }
+                _ => {}
+            }
+        }
+        if added.is_empty() {
+            return;
+        }
+        let targets: HashSet<_> = added.iter().map(|&(_, target)| target).collect();
+        let mut candidates = HashSet::new();
+        let origin = self.root.origin();
+        for (url, response) in &self.site.responses {
+            if targets.contains(url.as_str())
+                && response.status == 200
+                && response.error.is_none()
+                && url.origin() == origin
+                && !policy.disabled("render.no-raw-inlinks", url)
+                && let Some(page) = &response.page
+                && !page.noindex
+                && page
+                    .canonical
+                    .as_ref()
+                    .is_none_or(|c| &c[..AfterQuery] == url.as_str())
+            {
+                candidates.insert(url.as_str());
+            }
+        }
+        // Page links merge both captures. Subtract DOM additions per source.
+        for (source, response) in &self.site.responses {
+            if candidates.is_empty() {
+                return;
+            }
+            let Some(page) = &response.page else { continue };
+            let source = &source[..AfterQuery];
+            for link in page.links.iter().filter(|link| link.kind == "a") {
+                let target = &link.url[..AfterQuery];
+                if source != target
+                    && candidates.contains(target)
+                    && !added.contains(&(source, target))
+                {
+                    candidates.remove(target);
+                }
+            }
+        }
+        for url in candidates {
+            self.findings.push(Finding::new(
+                url,
+                "render.no-raw-inlinks",
+                "Rendered link observed, no anchor from another page in captured HTML",
+            ));
+        }
+    }
+
     fn record(
         &mut self,
         url: Url,
@@ -414,6 +481,10 @@ impl Audit {
     }
 
     fn finish_capture(&mut self, scope: &Scope, policy: &Policy) -> Result<()> {
+        // Production mapping can merge destinations after the DOM comparison.
+        if self.rendered > 0 && scope.production.is_none() {
+            self.check_raw_inlinks(policy);
+        }
         // Snapshots preserve robots exclusions without fabricating HTTP responses.
         self.site.robots_blocked.extend(
             self.findings
