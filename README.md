@@ -6,7 +6,13 @@ A concurrent SEO linter and link checker for websites and documentation. Crawl a
 
 ## Install
 
-On Apple Silicon or Intel macOS, use Homebrew.
+On Apple Silicon or Intel, install [Gossamer Desktop](docs/desktop.md) for macOS 14 or later. Its cask also installs the CLI. The app uses an ad-hoc signature and is not notarized.
+
+```sh
+brew install --cask ryanwersal/tools/gossamer-desktop
+```
+
+For the CLI alone, use the separate cask.
 
 ```sh
 brew install --cask ryanwersal/tools/gossamer
@@ -49,15 +55,15 @@ Run `mise run release patch` from a clean JJ working copy directly on `main`. Th
 
 The task updates Cargo and the install examples, pushes the version commit and waits for Linux CI to pass. If the next version is already on main, it uses that commit. For custom release notes, commit `docs/releases/<version>.md` before running the task.
 
-The tag starts three packaging jobs. Linux x86-64, Linux ARM64 and Intel macOS each run the native binary. The Intel Mac also runs `mise run package:apple-silicon` to cross-compile the ARM64 archive and verify its architecture and code signature. Running the [Release workflow](https://github.com/ryanwersal/gossamer/actions/workflows/release.yml) manually builds all four archives without publishing.
+The tag starts three packaging jobs. Linux x86-64, Linux ARM64 and Intel macOS each run the native binary. The Intel Mac also runs `mise run package:apple-silicon` to cross-compile the ARM64 archive and verify its architecture and code signature. The same runner builds and tests the universal desktop app with `mise run package:desktop`. Running the [Release workflow](https://github.com/ryanwersal/gossamer/actions/workflows/release.yml) manually builds all five archives without publishing.
 
-On a tag push, the publication job checks the tag against the manifest and publishes the four archives and `SHA256SUMS`. Its final step runs `mise run test:install` on Ubuntu x86-64 to check the published CLI. Keep the local release task running until it pushes the cask with both macOS checksums.
+On a tag push, the publication job checks the tag against the manifest and publishes the four CLI archives, `Gossamer.app.zip` and `SHA256SUMS`. Its final step runs `mise run test:install` on Ubuntu x86-64 to check the published CLI. Keep the local release task running until it updates both Homebrew casks with the release checksums.
 
 If a single job never starts and GitHub confirms it could not assign a hosted runner, the release task retries that job up to twice per workflow. Completed jobs stay intact. Failed steps and manual cancellations stop the release.
 
 If a tagged build never published, a patch release from a newer commit on main skips the reserved patch number. The original tag stays on its original commit.
 
-If publication succeeded but the install check or tap update failed, leave the published release intact. From the matching checkout, run `mise run update-tap` to repeat the install check locally and sync the cask. This command only syncs the latest release matching `Cargo.toml`.
+If publication succeeded but the install check or tap update failed, leave the published release intact. From the matching checkout, run `mise run update-tap` to repeat the install check locally and sync both casks. This command only syncs the latest release matching `Cargo.toml`.
 
 ## Performance
 
@@ -136,6 +142,10 @@ password_env = "GOSSAMER_PASSWORD"
 - With assets enabled, [`asset.heavy`](docs/page.md#asset-budgets) warns above 1 MB and shows an example referring page. The separate `image.large` advisory starts above 100 kB. Both accept `max` in bytes and a severity.
 
 ## Tune rules
+
+Use `gossamer explain redirect.internal-link` for a rule’s impact, suggested action and primary reference. The [desktop inspector](docs/desktop.md#review-results) uses the same guidance. Thresholds and severity defaults are editorial choices. A reference may describe a standard, a crawler’s documented behavior or prior art from another tool.
+
+`gossamer rules --format json` exports an array of rule IDs, descriptions, effective severities, plugin names and guidance. Use `--path /docs/intro/` to include path overrides. Project-specific selectors have a null guidance field.
 
 Set any rule to `off`, `info`, `warn` or `error`. For example, promote the informational `page.large` check to an error for a 1 MB budget and keep it advisory under `/docs/`. The severity appears in reports. The separate `fail_on` setting controls when CI fails.
 

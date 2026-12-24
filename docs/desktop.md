@@ -1,0 +1,38 @@
+# Gossamer Desktop
+
+Use the macOS app to run an audit, triage findings and share a filtered JSON report. The app runs the Gossamer CLI locally. It has no independent crawler or rule engine.
+
+![A sample report with severity filters, affected rules, a sortable table and the explanation of a broken link](desktop.png)
+
+## Install or build
+
+On macOS 14 or later, the desktop cask installs the CLI as a dependency. Keep both current so the app can read the CLI's rule catalog.
+
+```sh
+brew install --cask ryanwersal/tools/gossamer-desktop
+```
+
+Release builds use an ad-hoc signature. They are not notarized. If macOS blocks a downloaded app, review [Apple’s guidance on opening apps safely](https://support.apple.com/en-us/102445) and verify the release before deciding whether to open it.
+
+To build both locally, install Xcode with Swift 6 and run `mise run package:desktop`. Launch `target/Gossamer.app` and choose `target/release/gossamer` in Settings. The default search covers the standard Apple Silicon and Intel Homebrew locations. A selected executable runs with your user permissions, so choose a trusted binary.
+
+## Run a crawl
+
+1. Choose **Project folder** to set the CLI working directory. The CLI reads `gossamer.toml` there automatically. Use **Choose config** to pass another TOML file explicitly. Choosing a file first sets its parent as the working directory. Changing folders resets the explicit file and clears credentials.
+2. Enter a full HTTP or HTTPS URL, or leave the field blank to use `crawl.url` from your project. Without a project the app runs in a private temporary folder with CLI defaults.
+3. For an authenticated site, configure [Basic authentication](../README.md#control-a-staging-crawl) with `GOSSAMER_USERNAME` and `GOSSAMER_PASSWORD`. Expand **Basic authentication** and enter the values. The app sends them to this crawl process only. The CLI checks that the requested origin matches the configuration. The app does not load shell profiles or .env files. For other credential variable names, run the CLI and open its JSON output.
+4. Select **Start crawl**. The app waits for a complete report. Cancel to stop the process and keep your previous results.
+
+Rule presets, overrides, thresholds, request budgets, external probes and rendering come from the same config as CI. The app passes `--fail-on never` so it can display findings at every severity. Configuration and execution failures still stop the audit. Optional [rendering](render.md) requires a working Node and Playwright setup available to the app.
+
+## Review results
+
+- Open a Gossamer JSON array to review it exactly as saved, including historical severities and duplicate rows. Opening a JSON report does not recrawl the site. You can read the rows even when the CLI is missing.
+- Open a SQLite snapshot (`.db`, `.sqlite` or `.sqlite3`) to rerun `gossamer lint` with the selected policy offline. To save snapshots, use [the CLI](../README.md#first-audit).
+- The summary shows reported errors, warnings and info findings across the whole report. **Coverage limited** flags reported crawl, sitemap, fetch or render gaps. The affected count is the number of unique URL or path strings with findings. An empty or filtered report cannot establish full coverage.
+- Choose a rule, filter by severity, sort a column or search for a URL, evidence, rule ID or description. **All findings** clears filters. Select a row to read the evidence, the impact, a suggested fix and a source. The inspector uses the installed CLI's rule guide. Custom checks show their selector when the matching config is available.
+- Save the matching rows with **Shift-Command-S**. Treat exported URLs, evidence and snapshots as private data. Use **Command-O** to open another file, **Command-N** for a new audit and **Option-Command-I** to toggle the inspector.
+
+## Develop
+
+`mise run fmt:desktop` formats Swift sources. `mise run test:desktop` builds the CLI and tests report loading, filters, a local authenticated crawl and offline replay. `mise run package:desktop` also produces the universal app and `target/Gossamer.app.zip`. The macOS release job runs this task on its existing Intel runner.
