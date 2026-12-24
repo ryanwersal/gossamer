@@ -4,9 +4,10 @@
 Pass the rule registry and findings with any severity overrides already applied.
 Unknown format names return an error. The five names are lowercase.
 
-- `text` groups by severity and rule ID, with a count and every URL and evidence
-  pair in input order within the group. Control characters are escaped to keep
-  each finding on one line.
+- `text` groups by severity and rule ID. Repeated content preferences, breadcrumb
+  diagnostics and noncanonical links show each distinct piece of evidence once
+  with its count and the full list of affected URLs. Other checks show each URL
+  alongside its evidence. Control characters are escaped.
 - `html` creates a searchable, self-contained report. See below for filters.
 - `json` returns an array of findings in input order. Use this for baselines.
 - `csv` writes a header of `url,rule,evidence,severity` and one record per finding.

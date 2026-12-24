@@ -65,6 +65,27 @@ fn text(findings: &[Finding], rules: &[Rule]) -> String {
             group.len()
         )
         .expect("writing to a String is infallible");
+        if matches!(
+            id.as_str(),
+            "aeo.content-signal" | "structured-data.breadcrumb" | "link.noncanonical"
+        ) {
+            let mut by_evidence = BTreeMap::new();
+            for f in group {
+                by_evidence
+                    .entry(f.evidence.as_str())
+                    .or_insert_with(Vec::new)
+                    .push(f.url.as_str());
+            }
+            for (evidence, urls) in by_evidence {
+                writeln!(out, "  {} ({})", evidence.escape_debug(), urls.len())
+                    .expect("writing to a String is infallible");
+                for url in urls {
+                    writeln!(out, "    {}", url.escape_debug())
+                        .expect("writing to a String is infallible");
+                }
+            }
+            continue;
+        }
         for finding in group {
             writeln!(
                 out,
@@ -260,6 +281,22 @@ mod tests {
         assert_eq!(report.matches("https://example.org/a  missing").count(), 2);
         assert!(report.contains("https://example.org/b  missing"));
         assert!(report.contains("https://example.org/a  other"));
+    }
+
+    #[test]
+    fn text_groups_repeated_preferences_without_mixing_overrides() {
+        let mut rows = ["a", "b", "c", "d"]
+            .map(|path| Finding::new(path, "aeo.content-signal", "ai-train=no"));
+        rows[2].severity = "error".into();
+        rows[3].evidence = "ai-train=yes".into();
+        let text = format(&rows, RULES, "text").unwrap();
+        assert!(text.contains("ai-train=no (2)\n    a\n    b\n"));
+        assert!(text.contains("ai-train=no (1)\n    c\n"));
+        assert!(text.contains("ai-train=yes (1)\n    d\n"));
+        assert_eq!(
+            serde_json::from_str::<Vec<Finding>>(&format(&rows, RULES, "json").unwrap()).unwrap(),
+            rows
+        );
     }
 
     #[test]
